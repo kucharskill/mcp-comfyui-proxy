@@ -1,7 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm, stat } from 'node:fs/promises';
-import vm from 'node:vm';
 import path from 'node:path';
 import os from 'node:os';
 import { Client } from '@modelcontextprotocol/client';
@@ -39,7 +38,7 @@ test('MCP discovers tools, reports state and rejects invalid arguments', async (
   assert.equal(invalid.isError, true);
 });
 
-test('userscript distribution uses file timestamp, matching metadata and page detection', async () => {
+test('userscript distribution uses file timestamp, matching metadata and bridge settings', async () => {
   const response = await fetch(`${http.url}/extension/comfy.user.js`);
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-store');
@@ -52,15 +51,9 @@ test('userscript distribution uses file timestamp, matching metadata and page de
   assert.ok(source.includes(`${http.url}/extension/comfy.meta.js`));
   assert.ok(source.includes(`${http.url}/extension/comfy.user.js`));
   assert.equal(await (await fetch(`${http.url}/extension/comfy.user.js`)).text(), source);
-  const messages = [];
-  const console = { log: (...args) => messages.push(args) };
-  const document = { getElementById: () => null, title: 'Other page' };
-  assert.equal(vm.runInNewContext(source, { window: {}, document, console }), false);
-  assert.equal(messages.length, 0);
-  vm.runInNewContext(source, { window: { comfyAPI: { app: { app: {} } } }, console });
-  assert.equal(messages.length, 1);
-  vm.runInNewContext(source, { window: {}, document: { getElementById: () => ({}), title: 'ComfyUI' }, console });
-  assert.equal(messages.length, 2);
+  assert.ok(source.includes(`${http.url.replace('http', 'ws')}/ws`));
+  assert.ok(!source.includes('__COMFY_MCP_TOKEN__'));
+  assert.equal(response.headers.get('cross-origin-resource-policy'), 'same-origin');
 });
 
 test('independent HTTP clients can use MCP concurrently', async () => {

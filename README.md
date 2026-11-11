@@ -1,6 +1,6 @@
 # ComfyUI MCP
 
-Lokalny serwer MCP w Node.js. Udostępnia wybrane operacje oficjalnego `comfy-cli` i fragmenty pobranych bibliotek wiedzy. Pierwsza wersja pracuje na plikach grafów. Nie zmienia otwartego Desktopa i nie uruchamia generowania.
+Lokalny serwer MCP w Node.js. Łączy agentów z zakładkami workflow w przeglądarce przez userscript i WebSocket. Udostępnia też wcześniejsze operacje plikowe `comfy-cli` i biblioteki wiedzy. Nie uruchamia generowania. Przeglądarkowy most nie wymaga instalacji wtyczki backendu ani SSH.
 
 ## Uruchomienie
 
@@ -17,11 +17,33 @@ Port można zmienić zmienną środowiskową `COMFY_MCP_PORT`. Serwer nasłuchuj
 
 Wklej do Tampermonkey wyłącznie `extension/comfy-loader.user.js`. Ten stały loader rozpoznaje ComfyUI, pobiera kod z `http://127.0.0.1:37861/extension/comfy.user.js` przez `GM_xmlhttpRequest` i wykonuje go przez konstruktor `Function` okna strony (`unsafeWindow`). Parametr czasu i nagłówki odpowiedzi wyłączają cache. Loader nie zapisuje kodu w magazynie Tampermonkey; błędy raportuje w konsoli i nie uruchamia starszej kopii. Zgodność wykonania z ustawieniami Tampermonkey oraz CSP danej strony wymaga sprawdzenia po pierwszej instalacji.
 
-Edytowany kod integracji to `extension/comfy.user.js`; nie instaluj go jako drugiego userscriptu. Obecnie wyłącznie rozpoznaje ComfyUI przez `window.comfyAPI.app.app` albo element startowy `vue-app` z tytułem ComfyUI podczas inicjalizacji, loguje uruchomienie i kończy się z `return false` na innych stronach. Nie otwiera jeszcze WebSocketu ani nie zmienia grafów.
+Edytowany kod integracji to `extension/comfy.user.js`; nie instaluj go jako drugiego userscriptu. Rozpoznaje ComfyUI, czeka na gotowość aplikacji i otwiera jedno połączenie WebSocket na kartę przeglądarki. Obserwuje magazyn `app.extensionManager.workflow`, zgłasza zakładki i obsługuje odczyt, podmianę oraz osobny zapis. Zwykłe strony pomija przez `return false`.
 
 Ten sam serwer udostępnia pełny skrypt pod `/extension/comfy.user.js` i sam nagłówek pod `/extension/comfy.meta.js`. Przy każdym żądaniu czyta plik z dysku i podstawia `@version` z czasu jego modyfikacji w UTC, z dokładnością do milisekund. Obie odpowiedzi wskazują tę samą wersję i mają `Cache-Control: no-store`. Adresy aktualizacji są generowane dla uruchomionego portu. Plik źródłowy nie jest przepisywany przez serwer.
 
-Po edycji pliku integracji wystarczy odświeżyć stronę ComfyUI przez Playwright. Loader pobiera aktualny kod bez udziału mechanizmu aktualizacji Tampermonkey. Przy zmianie portu trzeba zmienić adres w loaderze. WebSocket i obsługa zakładek pozostają kolejnym etapem.
+Po edycji pliku integracji wystarczy odświeżyć stronę ComfyUI przez Playwright, po zabezpieczeniu niezapisanej pracy. Loader pobiera aktualny kod bez udziału mechanizmu aktualizacji Tampermonkey. Przy zmianie portu trzeba zmienić adres w loaderze. Ponowne wykonanie kodu integracji sprząta poprzedni obserwator i połączenie.
+
+## Praca z przeglądarką
+
+| Narzędzie | Działanie |
+|---|---|
+| `workflow_tabs` | Lista zgłoszonych zakładek, ich ID, nazw, stanu i adresów backendów |
+| `workflow_read` | Aktywuje dokładnie wskazaną zakładkę i zwraca Workflow JSON oraz token stanu; opcjonalnie zapisuje JSON do lokalnego `file` i zwraca tylko podsumowanie |
+| `workflow_replace` | Wczytuje JSON lub lokalny `file` do wskazanej zakładki; wymaga `expected_token`, zachowuje undo i nie zapisuje na backendzie |
+| `workflow_save` | Osobny zapis aktywowanego workflow pod jego istniejącą nazwą; wymaga tokenu, nie otwiera dialogu |
+| `asset_list` | Lista mediów z backendu wykrytego przez userscript; jawnie oznacza niepełną listę, gdy Assets API jest wyłączone |
+| `asset_upload` | Wysyła lokalny obraz, audio lub film na backend tej zakładki przez HTTP |
+| `asset_download` | Pobiera wskazany zasób do lokalnego pliku, strumieniowo i z zapisem przez plik tymczasowy |
+
+Agent wskazuje wyłącznie `workflow_tab_id`; serwer wewnętrznie kieruje polecenie do odpowiedniej karty przeglądarki. Każdy odczyt/podmiana/zapis najpierw aktywuje właściwą zakładkę wewnątrz ComfyUI. Nie przełącza fokusu systemowego okna. Kilka kart z tym samym plikiem i identyfikatorem grafu otrzymuje różne ID.
+
+Zalecany cykl: `workflow_tabs` -> `workflow_read` z lokalnym `file` -> edycja standardowego Workflow JSON -> `workflow_replace` z tokenem z odczytu -> opcjonalnie `workflow_save` z nowym tokenem z podmiany. To pełny format udostępniany przez użytkowników ComfyUI, a nie wykonawczy API JSON. Parametr `overwrite` przy lokalnym eksporcie/pobraniu jest domyślnie wyłączony.
+
+Odczyt i podmiana już załadowanego grafu działają w pamięci frontendu bez requestu odczytu/zapisu workflow na backendzie. Pierwsza aktywacja leniwie odtwarzanej zakładki może wymagać zwykłego natywnego wczytania przez ComfyUI. Zapis i operacje na assetach korzystają z HTTP. Polecenia nie kolejkują generacji.
+
+Token chroni przed zmianą grafu lub nazwy po odczycie. Przy `STALE_STATE` trzeba ponownie odczytać stan i świadomie przygotować nową zmianę. Zamknięte ID nie jest zastępowane innym celem. Kolejka w userscripcie porządkuje operacje z wielu agentów. Błąd/timeout zapisu wymaga odczytu stanu przed próbą ponowienia, bo wynik może być nieznany.
+
+Szczegóły protokołu, testy i ograniczenia: [docs/browser-bridge.md](docs/browser-bridge.md).
 
 ## Pierwsze użycie
 
@@ -45,4 +67,4 @@ Biblioteki wiedzy i zależności Node aktualizuje się ręcznie. Skill pozwala z
 
 ## Weryfikacja
 
-`npm test` sprawdza prawdziwe połączenie MCP HTTP, wielu klientów, dystrybucję userscriptu, walidację argumentów, ograniczony odczyt wiedzy, a także atomową edycję, walidację i ponowne użycie recepty przez rzeczywisty CLI na plikach testowych offline. Testy CLI i wiedzy wymagają wcześniejszego `update`. Nie korzystają z GPU.
+`npm test` sprawdza MCP HTTP, wielu klientów, dystrybucję userscriptu, zdarzenia zakładek, routing i rozłączenia WebSocket, błędy stanu, walidację argumentów, ograniczony odczyt wiedzy oraz wcześniejsze operacje CLI offline. Testy CLI i wiedzy wymagają wcześniejszego `update`. Nie korzystają z GPU. Testy rzeczywistego frontendu opisano w dokumencie mostu.

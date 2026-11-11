@@ -9,13 +9,14 @@
   },
   "scripts": {
     "start": "node src/index.js",
-    "test": "node --test test/mcp.test.js"
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/server": "^2.4.0",
     "cross-spawn": "^7.0.6",
     "which": "^6.0.0",
+    "ws": "^8.22.2",
     "zod": "^4.0.0"
   },
   "devDependencies": {

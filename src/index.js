@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { root, status, update, comfy } from './update.js';
+import { registerBrowserTools } from './browser-tools.js';
 
 const absolutePath = z.string().min(1).refine((value) => path.isAbsolute(value), 'Use an absolute file path');
 const file = absolutePath.describe('Absolute workflow JSON path.');
@@ -64,7 +65,7 @@ export function cliResult(result) {
 }
 
 // These registrations are the only public command/help/schema definitions.
-export function createServer() {
+export function createServer({ browserBridge } = {}) {
   const server = new McpServer({ name: 'comfyui-local', version: '0.1.0' });
   function tool(name, description, inputSchema, handler, readOnly = false) {
     server.registerTool(name, {
@@ -108,6 +109,7 @@ export function createServer() {
     z.object({ file, name: z.string().min(1), out: absolutePath, params: z.record(z.string(), z.string()).default({}), ...catalog }),
     async (a) => cliResult(await comfy(['--json', 'workflow', 'capture', a.file, '--name', a.name, '--out', a.out,
       ...Object.entries(a.params).flatMap(([key, value]) => ['--param', `${key}=${value}`]), ...catalogArgs(a)])));
+  if (browserBridge) registerBrowserTools(server, browserBridge);
   return server;
 }
 

@@ -3,3 +3,4 @@ vendor/
 log.json
 *.tmp
 tmp/
+.bridge-token
