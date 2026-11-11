@@ -25,6 +25,16 @@ Po edycji pliku integracji wystarczy odświeżyć stronę ComfyUI przez Playwrig
 
 ## Praca z przeglądarką
 
+### Proxy GM w userscripcie
+
+Userscript 1.1.0 deklaruje `GM_cookie` i udostępnia wewnętrzny obiekt `GM_proxy` z polami `cookie` i `xmlHttpRequest`. Dynamiczny JS otrzymuje funkcję `gmEval(code, timeout = 15000)` jako argument funkcji wykonującej pobrany kod. Nie trzeba wystawiać obiektu GM w DOM ani zmieniać dynamicznego JS, aby utrzymać ten zakres leksykalny.
+
+`gmEval` wysyła string kodu przez `window.postMessage`; userscript wykonuje go jako asynchroniczną funkcję z argumentem `GM_proxy` i odsyła sklonowany wynik lub błąd. Żądania mają własne ID i timeout. Kod jest dowolny, bez katalogu komend. Funkcje GM z callbackami trzeba opakować w Promise w przesyłanym kodzie. Gdy `GM_cookie` jest niedostępne w danej instalacji, `GM_proxy.cookie` ma wartość `null`. Sama deklaracja uprawnienia nie gwarantuje dostępu do HttpOnly.
+
+Ten kanał nie przekazuje automatycznie cookies do Node i nie zmienia autoryzacji dotychczasowych operacji assetów. Zainstalowany userscript należy jednorazowo zastąpić wersją 1.1.0; dynamiczny JS nadal pobiera się bez cache.
+
+### Narzędzia
+
 | Narzędzie | Działanie |
 |---|---|
 | `workflow_tabs` | Lista zgłoszonych zakładek, ich ID, nazw, stanu i adresów backendów |
