@@ -1,5 +1,4 @@
 import { McpServer } from '@modelcontextprotocol/server';
-import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 import { readFile, realpath, mkdir, copyFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -115,5 +114,7 @@ export function createServer() {
 if (process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
   const initial = await status();
   process.stderr.write(`ComfyUI MCP: last knowledge update ${initial.last_update ?? 'never'}; uvx=${initial.tools.uvx}\n`);
-  serveStdio(createServer);
+  const { startHttpServer } = await import('./http.js');
+  const http = await startHttpServer({ createMcpServer: createServer });
+  console.log(`MCP: ${http.url}/mcp\nUserscript: ${http.url}/extension/comfy.user.js`);
 }

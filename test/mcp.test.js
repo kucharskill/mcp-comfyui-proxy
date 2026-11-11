@@ -1,21 +1,25 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm, stat } from 'node:fs/promises';
+import vm from 'node:vm';
 import path from 'node:path';
 import os from 'node:os';
 import { Client } from '@modelcontextprotocol/client';
-import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { createServer } from '../src/index.js';
+import { startHttpServer } from '../src/http.js';
 import { root, cliNeedsRefresh } from '../src/update.js';
 
-let client, directory;
+let client, directory, http;
 before(async () => {
   directory = await mkdtemp(path.join(os.tmpdir(), 'comfyui-mcp-test-'));
   client = new Client({ name: 'comfyui-test', version: '1.0.0' });
-  await client.connect(new StdioClientTransport({ command: process.execPath,
-    args: [path.join(root, 'src', 'index.js')], cwd: root, env: process.env, stderr: 'pipe' }));
+  http = await startHttpServer({ createMcpServer: createServer, port: 0 });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${http.url}/mcp`)));
 });
 after(async () => {
   await client?.close();
+  await http?.close();
   if (directory) await rm(directory, { recursive: true, force: true });
 });
 async function call(name, args = {}) {
@@ -33,6 +37,41 @@ test('MCP discovers tools, reports state and rejects invalid arguments', async (
   assert.equal(state.value.tools.uvx, true);
   const invalid = await call('workflow_ls_nodes', { file: 'relative.json' });
   assert.equal(invalid.isError, true);
+});
+
+test('userscript distribution uses file timestamp, matching metadata and page detection', async () => {
+  const response = await fetch(`${http.url}/extension/comfy.user.js`);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const source = await response.text();
+  const metadata = await (await fetch(`${http.url}/extension/comfy.meta.js`)).text();
+  assert.ok(source.startsWith(metadata.trim()));
+  const { mtimeMs } = await stat(path.join(root, 'extension', 'comfy.user.js'));
+  const version = source.match(/^\/\/ @version\s+(.+)$/m)[1];
+  assert.equal(version, new Date(mtimeMs).toISOString().match(/\d+/g).join('.'));
+  assert.ok(source.includes(`${http.url}/extension/comfy.meta.js`));
+  assert.ok(source.includes(`${http.url}/extension/comfy.user.js`));
+  assert.equal(await (await fetch(`${http.url}/extension/comfy.user.js`)).text(), source);
+  const messages = [];
+  const console = { log: (...args) => messages.push(args) };
+  const document = { getElementById: () => null, title: 'Other page' };
+  assert.equal(vm.runInNewContext(source, { window: {}, document, console }), false);
+  assert.equal(messages.length, 0);
+  vm.runInNewContext(source, { window: { comfyAPI: { app: { app: {} } } }, console });
+  assert.equal(messages.length, 1);
+  vm.runInNewContext(source, { window: {}, document: { getElementById: () => ({}), title: 'ComfyUI' }, console });
+  assert.equal(messages.length, 2);
+});
+
+test('independent HTTP clients can use MCP concurrently', async () => {
+  const second = new Client({ name: 'second-client', version: '1.0.0' });
+  try {
+    await second.connect(new StreamableHTTPClientTransport(new URL(`${http.url}/mcp`)));
+    const [a, b] = await Promise.all([client.listTools(), second.listTools()]);
+    assert.deepEqual(a.tools.map(t => t.name), b.tools.map(t => t.name));
+    const blocked = await fetch(`${http.url}/mcp`, { method: 'POST', headers: { Origin: 'https://example.com' } });
+    assert.equal(blocked.status, 403);
+  } finally { await second.close(); }
 });
 
 test('CLI refresh is due only without a successful refresh on the current day', () => {

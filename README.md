@@ -9,7 +9,17 @@ npm install
 npm start
 ```
 
-Klient MCP powinien uruchamiać `node` z argumentem `E:/mpc/confyui/src/index.js`. Katalog roboczy jest wykrywany na podstawie lokalizacji skryptu. Protokół korzysta z stdout, komunikat startowy z stderr. Narzędzia, opisy i argumenty pochodzą z rejestracji MCP, bez osobnego helpa.
+Serwer uruchamia się osobno. Klient MCP łączy się z `http://127.0.0.1:37861/mcp` przez standardowy transport Streamable HTTP. Stdio nie jest obsługiwane. Wiele klientów może korzystać z tego samego procesu. Katalog roboczy jest wykrywany na podstawie lokalizacji skryptu. Narzędzia, opisy i argumenty pochodzą z rejestracji MCP, bez osobnego helpa.
+
+Port można zmienić zmienną środowiskową `COMFY_MCP_PORT`. Serwer nasłuchuje tylko na `127.0.0.1`. Zajęty port powoduje błąd startu, bez samoczynnego wybierania innego portu. Endpoint MCP stosuje walidację Host i Origin z oficjalnego adaptera SDK.
+
+## Userscript
+
+Otwórz `http://127.0.0.1:37861/extension/comfy.user.js` i zainstaluj skrypt w Tampermonkey. Plik źródłowy to `extension/comfy.user.js`. Obecnie wyłącznie rozpoznaje ComfyUI przez `window.comfyAPI.app.app` albo element startowy `vue-app` z tytułem ComfyUI podczas inicjalizacji, loguje uruchomienie i kończy się z `return false` na innych stronach. Nie łączy się jeszcze z MCP ani nie zmienia grafów.
+
+Ten sam serwer udostępnia pełny skrypt pod `/extension/comfy.user.js` i sam nagłówek pod `/extension/comfy.meta.js`. Przy każdym żądaniu czyta plik z dysku i podstawia `@version` z czasu jego modyfikacji w UTC, z dokładnością do milisekund. Obie odpowiedzi wskazują tę samą wersję i mają `Cache-Control: no-store`. Adresy aktualizacji są generowane dla uruchomionego portu. Plik źródłowy nie jest przepisywany przez serwer.
+
+Po edycji pliku wywołaj sprawdzenie aktualizacji w Tampermonkey, a potem odśwież stronę ComfyUI. Samo odświeżenie strony nie wymusza aktualizacji zainstalowanego userscriptu. Przy zmianie portu zainstalowany userscript trzeba skierować na nowy adres. Nie ma własnego loadera ani magazynu kopii kodu. WebSocket i obsługa zakładek pozostają kolejnym etapem.
 
 ## Pierwsze użycie
 
@@ -33,4 +43,4 @@ Biblioteki wiedzy i zależności Node aktualizuje się ręcznie. Skill pozwala z
 
 ## Weryfikacja
 
-`npm test` sprawdza prawdziwe połączenie MCP stdio, walidację argumentów, ograniczony odczyt wiedzy, a także atomową edycję, walidację i ponowne użycie recepty przez rzeczywisty CLI na plikach testowych offline. Testy wymagają wcześniejszego `update`. Nie korzystają z GPU.
+`npm test` sprawdza prawdziwe połączenie MCP HTTP, wielu klientów, dystrybucję userscriptu, walidację argumentów, ograniczony odczyt wiedzy, a także atomową edycję, walidację i ponowne użycie recepty przez rzeczywisty CLI na plikach testowych offline. Testy CLI i wiedzy wymagają wcześniejszego `update`. Nie korzystają z GPU.
