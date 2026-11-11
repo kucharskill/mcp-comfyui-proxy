@@ -15,11 +15,13 @@ Port można zmienić zmienną środowiskową `COMFY_MCP_PORT`. Serwer nasłuchuj
 
 ## Userscript
 
-Otwórz `http://127.0.0.1:37861/extension/comfy.user.js` i zainstaluj skrypt w Tampermonkey. Plik źródłowy to `extension/comfy.user.js`. Obecnie wyłącznie rozpoznaje ComfyUI przez `window.comfyAPI.app.app` albo element startowy `vue-app` z tytułem ComfyUI podczas inicjalizacji, loguje uruchomienie i kończy się z `return false` na innych stronach. Nie łączy się jeszcze z MCP ani nie zmienia grafów.
+Wklej do Tampermonkey wyłącznie `extension/comfy-loader.user.js`. Ten stały loader rozpoznaje ComfyUI, pobiera kod z `http://127.0.0.1:37861/extension/comfy.user.js` przez `GM_xmlhttpRequest` i wykonuje go przez konstruktor `Function` okna strony (`unsafeWindow`). Parametr czasu i nagłówki odpowiedzi wyłączają cache. Loader nie zapisuje kodu w magazynie Tampermonkey; błędy raportuje w konsoli i nie uruchamia starszej kopii. Zgodność wykonania z ustawieniami Tampermonkey oraz CSP danej strony wymaga sprawdzenia po pierwszej instalacji.
+
+Edytowany kod integracji to `extension/comfy.user.js`; nie instaluj go jako drugiego userscriptu. Obecnie wyłącznie rozpoznaje ComfyUI przez `window.comfyAPI.app.app` albo element startowy `vue-app` z tytułem ComfyUI podczas inicjalizacji, loguje uruchomienie i kończy się z `return false` na innych stronach. Nie otwiera jeszcze WebSocketu ani nie zmienia grafów.
 
 Ten sam serwer udostępnia pełny skrypt pod `/extension/comfy.user.js` i sam nagłówek pod `/extension/comfy.meta.js`. Przy każdym żądaniu czyta plik z dysku i podstawia `@version` z czasu jego modyfikacji w UTC, z dokładnością do milisekund. Obie odpowiedzi wskazują tę samą wersję i mają `Cache-Control: no-store`. Adresy aktualizacji są generowane dla uruchomionego portu. Plik źródłowy nie jest przepisywany przez serwer.
 
-Po edycji pliku wywołaj sprawdzenie aktualizacji w Tampermonkey, a potem odśwież stronę ComfyUI. Samo odświeżenie strony nie wymusza aktualizacji zainstalowanego userscriptu. Przy zmianie portu zainstalowany userscript trzeba skierować na nowy adres. Nie ma własnego loadera ani magazynu kopii kodu. WebSocket i obsługa zakładek pozostają kolejnym etapem.
+Po edycji pliku integracji wystarczy odświeżyć stronę ComfyUI przez Playwright. Loader pobiera aktualny kod bez udziału mechanizmu aktualizacji Tampermonkey. Przy zmianie portu trzeba zmienić adres w loaderze. WebSocket i obsługa zakładek pozostają kolejnym etapem.
 
 ## Pierwsze użycie
 
