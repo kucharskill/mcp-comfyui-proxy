@@ -8,6 +8,7 @@ description: Pracuj nad plikami grafów ComfyUI przez lokalne MCP comfyui-local.
 Projekt: `E:/mpc/confyui`. Narzędzia MCP są opisem dostępnych operacji i ich argumentów. Pierwsza wersja pracuje na plikach; nie synchronizuje jeszcze otwartego Desktopa ani nie uruchamia generowania.
 
 - Zacznij od `status`. Jeśli ostatnia aktualizacja jest starsza niż dwa dni albo nie było aktualizacji, możesz zaproponować `update`. Nie uruchamiaj aktualizacji automatycznie.
+- CLI uruchamia się przez `uvx`; przy pierwszym użyciu każdego dnia MCP samo sprawdza `comfy-cli@latest`, potem korzysta z cache. `update` dotyczy bibliotek wiedzy i zależności Node, nie CLI. Błąd tego odświeżenia zgłoś tak samo jak inne problemy techniczne.
 - Używaj gotowych operacji MCP zamiast pisać skrypty PowerShell/Python/JS albo wykonywać CLI drugim kanałem. Nazwy `workflow_*` odpowiadają `comfy workflow ...`.
 - Preferuj istniejący graf lub receptę. Dla poprawki odczytaj tylko istotne klocki/parametry (`workflow_ls_nodes`, `workflow_slots`), zastosuj małą paczkę `workflow_apply` i zweryfikuj wynik. Zachowuj układ i niezwiązane elementy.
 - Schematy i modele z docelowego środowiska mają pierwszeństwo przed przykładami. `input` wskazuje zapisany katalog object_info do pracy offline; `host`/`port` służą odczytowi katalogu ComfyUI.

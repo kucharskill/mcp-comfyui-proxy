@@ -13,11 +13,11 @@ Klient MCP powinien uruchamiać `node` z argumentem `E:/mpc/confyui/src/index.js
 
 ## Pierwsze użycie
 
-1. `status` wykrywa `uv`, `git` i `comfy` standardową biblioteką `which` oraz pokazuje datę ostatniej aktualizacji.
-2. Jawnie wywołane `update` instaluje/aktualizuje `comfy-cli` przez `uv tool install --upgrade`, pobiera biblioteki przez Git i aktualizuje lokalne zależności npm. Wynik zapisuje do `log.json`. Nie instaluje ComfyUI ani modeli. Nie uruchamia skryptów instalacyjnych z repozytoriów wiedzy. Instalator zależności CLI działa zgodnie z mechanizmem uv.
+1. `status` wykrywa `uvx` standardową biblioteką `which` oraz pokazuje daty ostatniej aktualizacji wiedzy i odświeżenia CLI.
+2. Jawnie wywołane `update` pobiera biblioteki przez Git i aktualizuje lokalne zależności npm. Wynik zapisuje do `log.json`. Nie instaluje ComfyUI ani modeli. Nie uruchamia skryptów instalacyjnych z repozytoriów wiedzy.
 3. `install_skill` z `agent: codex` albo `claude` kopiuje nasz skill do właściwego katalogu użytkownika. Nie rejestruje samego serwera MCP. Inny istniejący skill nie jest nadpisywany.
 
-`uv`, `git`, `node` i `npm` muszą być dostępne dla procesu. Jeśli `comfy` nie jest bezpośrednio dostępne, MCP używa `uv tool run --offline --from comfy-cli comfy`. Nie zakłada lokalizacji instalacji narzędzi i nie zmienia globalnej konfiguracji uv.
+`uvx` i `node` muszą być dostępne dla procesu; `git` i `npm` są potrzebne przy ręcznym `update`. MCP nie wykrywa ani nie używa trwałej instalacji `comfy`. Przy pierwszym użyciu CLI każdego lokalnego dnia wykonuje `uvx --from comfy-cli@latest comfy --version` i zapisuje wynik w `log.json`. Po udanym odświeżeniu polecenia wykonuje przez `uvx --isolated --from comfy-cli comfy ...`, korzystając z cache. Po błędzie odświeżenia właściwe polecenie nie jest wykonywane. Nie ma automatycznego użycia starszej wersji w zastępstwie. Nie trzeba osobno aktualizować CLI, ale pierwszy odczyt nowego dnia wymaga dostępu do indeksu pakietów. Lokalizacją środowiska zarządza uv.
 
 ## Operacje grafu
 
@@ -29,7 +29,7 @@ Klient MCP powinien uruchamiać `node` z argumentem `E:/mpc/confyui/src/index.js
 
 Biblioteki w `vendor/` służą wyłącznie do czytania; ich skille nie są automatycznie aktywowane. `knowledge_read` ogranicza długość wyniku i może wybrać nagłówek po pełnej nazwie lub jednoznacznym początku. Zmiany upstream mogą wymagać aktualizacji wskazówek w naszym skillu.
 
-Nie ma automatycznych aktualizacji. Skill pozwala zaproponować `update`, gdy ostatnia aktualizacja jest starsza niż dwa dni. Błąd lub rozbieżność należy zgłosić użytkownikowi; audyt, naprawa i refaktoryzacja wymagają osobnego polecenia. Nie ma automatycznego cofania ani naprawiania instalacji.
+Biblioteki wiedzy i zależności Node aktualizuje się ręcznie. Skill pozwala zaproponować `update`, gdy ostatnia aktualizacja jest starsza niż dwa dni. CLI odświeża się automatycznie jak opisano wyżej. Błąd lub rozbieżność należy zgłosić użytkownikowi; audyt, naprawa i refaktoryzacja wymagają osobnego polecenia. Nie ma automatycznego cofania ani naprawiania instalacji.
 
 ## Weryfikacja
 

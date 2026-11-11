@@ -45,24 +45,53 @@ export async function readLog() {
   catch (error) { if (error.code === 'ENOENT') return []; throw error; }
 }
 
+let logWrite = Promise.resolve();
+async function appendLog(entry) {
+  const write = logWrite.then(async () => {
+    const log = await readLog();
+    log.push(entry);
+    await writeFile(path.join(root, 'log.json'), `${JSON.stringify(log, null, 2)}\n`);
+  });
+  logWrite = write.catch(() => {});
+  return write;
+}
+
+export function cliNeedsRefresh(log, now = new Date()) {
+  const last = log.findLast((entry) => entry.type === 'cli_refresh' && entry.ok);
+  return !last || new Date(last.date).toDateString() !== now.toDateString();
+}
+
 export async function status() {
   const tools = {};
-  for (const name of ['uv', 'git', 'comfy']) tools[name] = Boolean(await which(name, { nothrow: true }));
+  tools.uvx = Boolean(await which('uvx', { nothrow: true }));
   const log = await readLog();
-  const last = log.at(-1);
+  const last = log.findLast((entry) => !entry.type || entry.type === 'update');
   return {
     tools, root,
     last_update: last?.date ?? null,
     last_update_ok: last?.ok ?? null,
-    cli_fallback: tools.uv ? 'uv tool run --from comfy-cli comfy' : null,
-    note: 'No automatic updates. Use update explicitly. Live Desktop synchronization is not implemented.',
+    last_cli_refresh: log.findLast((entry) => entry.type === 'cli_refresh' && entry.ok)?.date ?? null,
+    cli_command: 'uvx --isolated --from comfy-cli comfy',
+    note: 'CLI refreshes through uvx @latest on its first use each local calendar day. Knowledge/npm updates are explicit. Live Desktop synchronization is not implemented.',
   };
 }
 
+let refreshingCli;
 export async function comfy(args, options) {
-  if (await which('comfy', { nothrow: true })) return run('comfy', args, options);
-  // uv discovers its managed tool; no installation-specific path is assumed.
-  return run('uv', ['tool', 'run', '--offline', '--from', 'comfy-cli', 'comfy', ...args], options);
+  if (!refreshingCli) {
+    refreshingCli = (async () => {
+      if (!cliNeedsRefresh(await readLog())) return;
+      const result = await run('uvx', ['--from', 'comfy-cli@latest', 'comfy', '--version'], { timeout: 600000 });
+      await appendLog({ type: 'cli_refresh', date: new Date().toISOString(), ok: result.code === 0,
+        stdout: result.stdout, stderr: result.stderr.slice(-3000) });
+      return result;
+    })();
+  }
+  let refreshed;
+  try { refreshed = await refreshingCli; }
+  finally { refreshingCli = undefined; }
+  if (refreshed && refreshed.code !== 0) return refreshed;
+  return run('uvx', ['--isolated', '--from', 'comfy-cli', 'comfy', ...args], options);
 }
 
 let updating = false;
@@ -88,17 +117,14 @@ export async function update() {
     return run('git', ['pull', '--ff-only'], { cwd: destination });
   };
   try {
-    await step('comfy-cli (uv)', () => run('uv', ['tool', 'install', '--upgrade', 'comfy-cli'], { timeout: 600000 }));
     await step('agent-kit', () => repository('agent-kit', 'https://github.com/SlavaSexton/ComfyUI-Agent-Kit.git'));
     await step('artokun', () => repository('artokun', 'https://github.com/artokun/comfyui-mcp.git'));
     await step('openclaw', () => repository('openclaw', 'https://github.com/HuangYuChuh/ComfyUI_Skills_OpenClaw.git'));
     await step('vavo', () => repository('vavo', 'https://github.com/vavo/comfyui-codex.git'));
     await step('comfy-cli knowledge', () => repository('comfy-cli', 'https://github.com/Comfy-Org/comfy-cli.git'));
     await step('Node dependencies', () => run('npm', ['update', '--ignore-scripts', '--no-audit', '--no-fund']));
-    const entry = { date: new Date().toISOString(), ok: results.every((item) => item.ok), results };
-    const log = await readLog();
-    log.push(entry);
-    await writeFile(path.join(root, 'log.json'), `${JSON.stringify(log, null, 2)}\n`);
+    const entry = { type: 'update', date: new Date().toISOString(), ok: results.every((item) => item.ok), results };
+    await appendLog(entry);
     return entry;
   } finally { updating = false; }
 }

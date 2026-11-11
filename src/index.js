@@ -83,8 +83,8 @@ export function createServer() {
       }
     });
   }
-  tool('status', 'Detect uv/git/comfy using standard executable discovery; show last update date. Does not update.', z.object({}), status, true);
-  tool('update', 'Explicitly update comfy-cli through uv, selected Git knowledge libraries and local npm dependencies. Return per-command results and append log.json. No automatic repair or rollback.', z.object({}), update);
+  tool('status', 'Detect uvx using standard executable discovery; show last knowledge update and CLI refresh dates. Does not update.', z.object({}), status, true);
+  tool('update', 'Explicitly update selected Git knowledge libraries and local npm dependencies. CLI updates itself through uvx on first daily use. Return per-command results and append log.json. No automatic repair or rollback.', z.object({}), update);
   tool('install_skill', 'Install our small routing skill for Codex or Claude. Does not install vendor skills or configure MCP. Refuses to overwrite a different skill.',
     z.object({ agent: z.enum(['codex', 'claude']) }), ({ agent }) => installSkill(agent));
   tool('knowledge_read', 'Read one file or exact Markdown section from a downloaded library. Start with the routing skill; do not load every library.',
@@ -92,7 +92,7 @@ export function createServer() {
       file: z.string().min(1).describe('Path relative to this library.'),
       section: z.string().optional().describe('Exact Markdown heading text or its unique prefix, without #.'),
       max_chars: z.number().int().min(100).max(24000).default(12000) }), readKnowledge, true);
-  tool('comfy_version', 'comfy --version. Uses the discovered comfy command, otherwise the offline uv-managed comfy-cli tool.',
+  tool('comfy_version', 'comfy --version through uvx. First daily use refreshes comfy-cli@latest, subsequent calls reuse the isolated cache.',
     z.object({}), async () => cliResult(await comfy(['--version'])), true);
   tool('workflow_ls_nodes', 'comfy --json workflow ls-nodes FILE. Compact node inventory, no graph mutation.',
     z.object({ file }), async (a) => cliResult(await comfy(['--json', 'workflow', 'ls-nodes', a.file])), true);
@@ -114,6 +114,6 @@ export function createServer() {
 
 if (process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
   const initial = await status();
-  process.stderr.write(`ComfyUI MCP: last update ${initial.last_update ?? 'never'}; uv=${initial.tools.uv}, git=${initial.tools.git}, comfy=${initial.tools.comfy}\n`);
+  process.stderr.write(`ComfyUI MCP: last knowledge update ${initial.last_update ?? 'never'}; uvx=${initial.tools.uvx}\n`);
   serveStdio(createServer);
 }

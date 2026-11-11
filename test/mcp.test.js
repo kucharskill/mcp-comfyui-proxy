@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { root } from '../src/update.js';
+import { root, cliNeedsRefresh } from '../src/update.js';
 
 let client, directory;
 before(async () => {
@@ -30,9 +30,19 @@ test('MCP discovers tools, reports state and rejects invalid arguments', async (
   const { tools } = await client.listTools();
   assert.ok(tools.some((tool) => tool.name === 'workflow_apply' && tool.inputSchema));
   const state = await call('status');
-  assert.equal(state.value.tools.uv, true);
+  assert.equal(state.value.tools.uvx, true);
   const invalid = await call('workflow_ls_nodes', { file: 'relative.json' });
   assert.equal(invalid.isError, true);
+});
+
+test('CLI refresh is due only without a successful refresh on the current day', () => {
+  const now = new Date(2026, 10, 11, 12);
+  const entry = { type: 'cli_refresh', ok: true, date: new Date(2026, 10, 11, 8).toISOString() };
+  assert.equal(cliNeedsRefresh([], now), true);
+  assert.equal(cliNeedsRefresh([entry], now), false);
+  assert.equal(cliNeedsRefresh([entry], new Date(2026, 10, 12, 1)), true);
+  assert.equal(cliNeedsRefresh([{ ...entry, ok: false }], now), true);
+  assert.equal(cliNeedsRefresh([{ ...entry, type: 'update' }], now), true);
 });
 
 test('knowledge reads are bounded, section-aware and cannot leave the library', async () => {
