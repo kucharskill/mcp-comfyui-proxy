@@ -4,7 +4,7 @@ import { NodeStreamableHTTPServerTransport, localhostHostValidation, localhostOr
 import * as z from 'zod/v4';
 import { Sessions } from './sessions.js';
 import path from 'node:path';
-import { workflowSchema, workflowResultSchema, summary, readWorkflow, writeWorkflow } from './workflow.js';
+import { workflowResultSchema, summary, readWorkflow, writeWorkflow } from './workflow.js';
 
 export function createMcp(sessions: Sessions) {
   const mcp = new McpServer({ name: 'comfyui-proxy', version: '0.2.0' });
@@ -17,14 +17,13 @@ export function createMcp(sessions: Sessions) {
   mcp.registerTool('disconnect', { description: 'Close a local proxy and forget its session, without stopping the backend.', inputSchema: z.object({ session_id: z.string().min(1) }) }, ({ session_id }) => result(() => sessions.disconnect(session_id)));
   const target = { workflow_id: z.string().min(1).describe('Short ID (e.g. w3) from status.workflow_tabs. Use the returned ID; if unavailable, call status again. Session routing is automatic.') };
   const file = z.string().refine(value => path.isAbsolute(value), 'Use an absolute local file path');
-  mcp.registerTool('workflow_read', { description: 'Activate the exact tab and read its current standard ComfyUI Workflow JSON including unsaved edits. Optional file export returns a compact summary. Does not save to backend or generate.', inputSchema: z.object({ ...target, file: file.optional(), overwrite: z.boolean().default(false) }) }, args => result(async () => {
+  mcp.registerTool('workflow_read', { description: 'Activate the exact tab and write its current standard ComfyUI Workflow JSON, including unsaved edits, to an absolute local file. Returns a compact summary. Does not save to backend or generate.', inputSchema: z.strictObject({ ...target, file, overwrite: z.boolean().default(false) }) }, args => result(async () => {
     const data = workflowResultSchema.parse(await sessions.workflowRequest(args.workflow_id, 'read'));
-    if (!args.file) return data;
     await writeWorkflow(args.file, data.workflow, args.overwrite);
     return { ...summary(data), file: args.file };
   }));
-  mcp.registerTool('workflow_replace', { description: 'Activate the exact tab and replace its current graph with standard Workflow JSON from a local file or JSON argument. Marks modified; does not save or generate. No snapshot token; overwrites current edits.', inputSchema: z.object({ ...target, file: file.optional(), workflow: workflowSchema.optional() }).refine(args => Boolean(args.file) !== Boolean(args.workflow), 'Supply exactly one of file or workflow') }, args => result(async () => {
-    const workflow = args.file ? await readWorkflow(args.file) : args.workflow;
+  mcp.registerTool('workflow_replace', { description: 'Read and validate standard Workflow JSON from an absolute local file, then activate the exact tab and replace its current graph. Returns a compact summary. Does not save or generate. No snapshot token; overwrites current edits.', inputSchema: z.strictObject({ ...target, file }) }, args => result(async () => {
+    const workflow = await readWorkflow(args.file);
     return summary(workflowResultSchema.parse(await sessions.workflowRequest(args.workflow_id, 'replace', workflow)));
   }));
   return mcp;

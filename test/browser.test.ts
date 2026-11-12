@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
-import { mkdtemp, readFile, rm, rmdir } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
@@ -31,14 +31,16 @@ async function publish(ws: WebSocket, tabs: unknown[]) {
 const tab = (id: string) => ({ workflow_tab_id: id, name: id, active: true, modified: false, temporary: true });
 const graph = { nodes: [{ id: 1, type: 'TestNode', pos: [11, 22], widgets_values: ['hello'] }], links: [], groups: [{ title: 'Group' }], version: 0.4 };
 
-test('workflow tools route across pages and sessions; JSON/file round trip preserves workflow metadata', async t => {
+test('file-only workflow tools route across pages and sessions and preserve workflow metadata', async t => {
   const upstream = createServer((_req, res) => res.end('ok'));
   const sessions = new Sessions(async () => {});
   const app = await startMcp(0, sessions);
   const client = new Client({ name: 'workflow-test', version: '1' });
   const dir = await mkdtemp(join(tmpdir(), 'comfy-workflow-test-'));
   const sockets: WebSocket[] = [];
-  t.after(async () => { for (const ws of sockets) ws.terminate(); await client.close(); await app.close(); await stop(upstream); await rm(join(dir, 'workflow.json'), { force: true }); await rmdir(dir); });
+  t.after(async () => { for (const ws of sockets) ws.terminate(); await client.close(); await app.close(); await stop(upstream);
+    for (const name of ['workflow.json', 'changed.json', 'read.json', 'other.json']) await rm(join(dir, name), { force: true });
+    await rmdir(dir); });
   const target = await listen(upstream);
   const a = await sessions.connect(target) as { session_id: string; proxy_url: string };
   const b = await sessions.connect(target + '/second/') as { session_id: string; proxy_url: string };
@@ -72,8 +74,9 @@ test('workflow tools route across pages and sessions; JSON/file round trip prese
   await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
   const tools = (await client.listTools()).tools;
   for (const tool of tools.filter(t => t.name.startsWith('workflow_'))) {
-    assert.deepEqual(tool.inputSchema.required, ['workflow_id']);
+    assert.deepEqual(tool.inputSchema.required, ['workflow_id', 'file']);
     assert(!('session_id' in tool.inputSchema.properties!) && !('workflow_tab_id' in tool.inputSchema.properties!));
+    assert(!('workflow' in tool.inputSchema.properties!));
   }
   const args = { workflow_id: workflowId };
   const output = join(dir, 'workflow.json');
@@ -82,15 +85,24 @@ test('workflow tools route across pages and sessions; JSON/file round trip prese
   assert(!JSON.stringify(first).includes('widgets_values'));
   assert((await client.callTool({ name: 'workflow_read', arguments: { ...args, file: output } })).isError);
   const changed = { ...graph, groups: [{ title: 'Changed' }] };
-  const replaced = await client.callTool({ name: 'workflow_replace', arguments: { ...args, workflow: changed } });
+  const input = join(dir, 'changed.json');
+  await writeFile(input, JSON.stringify(changed));
+  assert((await client.callTool({ name: 'workflow_read', arguments: args })).isError);
+  assert((await client.callTool({ name: 'workflow_replace', arguments: { ...args, workflow: changed } })).isError);
+  assert((await client.callTool({ name: 'workflow_replace', arguments: { ...args, file: input, workflow: changed } })).isError);
+  const replaced = await client.callTool({ name: 'workflow_replace', arguments: { ...args, file: input } });
   assert(!replaced.isError); assert.match(JSON.stringify(replaced), /saved/);
   assert.deepEqual(state, changed);
-  const read = await client.callTool({ name: 'workflow_read', arguments: args });
-  assert(!read.isError); assert.match(JSON.stringify(read), /Changed/);
+  const read = await client.callTool({ name: 'workflow_read', arguments: { ...args, file: join(dir, 'read.json') } });
+  assert(!read.isError); assert.deepEqual(JSON.parse(await readFile(join(dir, 'read.json'), 'utf8')), changed);
+  assert(!JSON.stringify(read).includes('widgets_values'));
   assert(!JSON.stringify(read).includes('workflow_tab_id'));
-  const other = await client.callTool({ name: 'workflow_read', arguments: { workflow_id: otherId } });
-  assert(!other.isError); assert(!JSON.stringify(other).includes('Changed'));
+  const other = await client.callTool({ name: 'workflow_read', arguments: { workflow_id: otherId, file: join(dir, 'other.json') } });
+  assert(!other.isError); assert.deepEqual(JSON.parse(await readFile(join(dir, 'other.json'), 'utf8')), graph);
   assert(!(await client.callTool({ name: 'workflow_replace', arguments: { ...args, file: output } })).isError);
+  assert.deepEqual(state, graph);
+  await writeFile(input, JSON.stringify({ '1': { class_type: 'TestNode' } }));
+  assert((await client.callTool({ name: 'workflow_replace', arguments: { ...args, file: input } })).isError);
   assert.deepEqual(state, graph);
   await assert.rejects(sessions.workflowRequest('unknown', 'read'), /WORKFLOW_NOT_FOUND/);
   await publish(pageA, []);
@@ -100,8 +112,7 @@ test('workflow tools route across pages and sessions; JSON/file round trip prese
   assert.notEqual(reopenedId, workflowId);
   await sessions.disconnect(a.session_id);
   await assert.rejects(sessions.workflowRequest(reopenedId, 'read'), /WORKFLOW_NOT_FOUND/);
-  assert(!(await client.callTool({ name: 'workflow_read', arguments: { workflow_id: otherId } })).isError);
-  assert((await client.callTool({ name: 'workflow_replace', arguments: { ...args, workflow: { '1': { class_type: 'TestNode' } } } })).isError);
+  assert(!(await client.callTool({ name: 'workflow_read', arguments: { workflow_id: otherId, file: join(dir, 'other.json'), overwrite: true } })).isError);
 });
 
 test('bridge ignores another page response and cancels requests on tab close/disconnect/timeout', async t => {
