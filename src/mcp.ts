@@ -24,12 +24,12 @@ export function createMcp(sessions: Sessions) {
   mcp.registerTool('run', { description: 'Activate the exact workflow tab and submit its current graph once through the frontend API. Does not save or wait for rendering. Returns accepted and prompt_id, or validation errors. Check backend_status for execution and outputs. After a timeout or disconnect the outcome may be unknown; check backend_status before retrying.', inputSchema: z.strictObject(target) }, args => result(async () =>
     runResultSchema.parse(await sessions.workflowRequest(args.id, 'run'))));
   const file = z.string().refine(value => path.isAbsolute(value), 'Use an absolute local file path');
-  mcp.registerTool('workflow_read', { description: 'Activate the exact tab and write its current standard ComfyUI Workflow JSON, including unsaved edits, to an absolute local file. Returns a compact summary. Does not save to backend or generate.', inputSchema: z.strictObject({ ...target, file, overwrite: z.boolean().default(false) }) }, args => result(async () => {
+  mcp.registerTool('workflow_download', { description: 'Activate the exact tab and write its current standard ComfyUI Workflow JSON, including unsaved edits, to an absolute local file. Returns a compact summary. Does not save to backend or generate.', inputSchema: z.strictObject({ ...target, file, overwrite: z.boolean().default(false) }) }, args => result(async () => {
     const data = workflowResultSchema.parse(await sessions.workflowRequest(args.id, 'read'));
     await writeWorkflow(args.file, data.workflow, args.overwrite);
     return { ...summary(data), file: args.file };
   }));
-  mcp.registerTool('workflow_replace', { description: 'Read and validate standard Workflow JSON from an absolute local file, then activate the exact tab and replace its current graph. Returns a compact summary. Does not save or generate. No snapshot token; overwrites current edits.', inputSchema: z.strictObject({ ...target, file }) }, args => result(async () => {
+  mcp.registerTool('workflow_upload', { description: 'Read and validate standard Workflow JSON from an absolute local file, then activate the exact tab and replace its current graph. Returns a compact summary. Does not save or generate. No snapshot token; overwrites current edits.', inputSchema: z.strictObject({ ...target, file }) }, args => result(async () => {
     const workflow = await readWorkflow(args.file);
     return summary(workflowResultSchema.parse(await sessions.workflowRequest(args.id, 'replace', workflow)));
   }));

@@ -105,29 +105,29 @@ test('file-only workflow tools route across pages and sessions and preserve work
   assert.equal(runCount, 2);
   assert((await client.callTool({ name: 'run', arguments: { id: 'unknown' } })).isError);
   const output = join(dir, 'workflow.json');
-  const first = await client.callTool({ name: 'workflow_read', arguments: { ...args, file: output } });
+  const first = await client.callTool({ name: 'workflow_download', arguments: { ...args, file: output } });
   assert(!first.isError); assert.deepEqual(JSON.parse(await readFile(output, 'utf8')), graph);
   assert(!JSON.stringify(first).includes('widgets_values'));
-  assert((await client.callTool({ name: 'workflow_read', arguments: { ...args, file: output } })).isError);
+  assert((await client.callTool({ name: 'workflow_download', arguments: { ...args, file: output } })).isError);
   const changed = { ...graph, groups: [{ title: 'Changed' }] };
   const input = join(dir, 'changed.json');
   await writeFile(input, JSON.stringify(changed));
-  assert((await client.callTool({ name: 'workflow_read', arguments: args })).isError);
-  assert((await client.callTool({ name: 'workflow_replace', arguments: { ...args, workflow: changed } })).isError);
-  assert((await client.callTool({ name: 'workflow_replace', arguments: { ...args, file: input, workflow: changed } })).isError);
-  const replaced = await client.callTool({ name: 'workflow_replace', arguments: { ...args, file: input } });
+  assert((await client.callTool({ name: 'workflow_download', arguments: args })).isError);
+  assert((await client.callTool({ name: 'workflow_upload', arguments: { ...args, workflow: changed } })).isError);
+  assert((await client.callTool({ name: 'workflow_upload', arguments: { ...args, file: input, workflow: changed } })).isError);
+  const replaced = await client.callTool({ name: 'workflow_upload', arguments: { ...args, file: input } });
   assert(!replaced.isError); assert.match(JSON.stringify(replaced), /saved/);
   assert.deepEqual(state, changed);
-  const read = await client.callTool({ name: 'workflow_read', arguments: { ...args, file: join(dir, 'read.json') } });
+  const read = await client.callTool({ name: 'workflow_download', arguments: { ...args, file: join(dir, 'read.json') } });
   assert(!read.isError); assert.deepEqual(JSON.parse(await readFile(join(dir, 'read.json'), 'utf8')), changed);
   assert(!JSON.stringify(read).includes('widgets_values'));
   assert(!JSON.stringify(read).includes('workflow_tab_id'));
-  const other = await client.callTool({ name: 'workflow_read', arguments: { id: otherId, file: join(dir, 'other.json') } });
+  const other = await client.callTool({ name: 'workflow_download', arguments: { id: otherId, file: join(dir, 'other.json') } });
   assert(!other.isError); assert.deepEqual(JSON.parse(await readFile(join(dir, 'other.json'), 'utf8')), graph);
-  assert(!(await client.callTool({ name: 'workflow_replace', arguments: { ...args, file: output } })).isError);
+  assert(!(await client.callTool({ name: 'workflow_upload', arguments: { ...args, file: output } })).isError);
   assert.deepEqual(state, graph);
   await writeFile(input, JSON.stringify({ '1': { class_type: 'TestNode' } }));
-  assert((await client.callTool({ name: 'workflow_replace', arguments: { ...args, file: input } })).isError);
+  assert((await client.callTool({ name: 'workflow_upload', arguments: { ...args, file: input } })).isError);
   assert.deepEqual(state, graph);
   await assert.rejects(sessions.workflowRequest('unknown', 'read'), /WORKFLOW_NOT_FOUND/);
   await publish(pageA, []);
@@ -137,7 +137,7 @@ test('file-only workflow tools route across pages and sessions and preserve work
   assert.notEqual(reopenedId, workflowId);
   await sessions.disconnect(a.session_id);
   await assert.rejects(sessions.workflowRequest(reopenedId, 'read'), /WORKFLOW_NOT_FOUND/);
-  assert(!(await client.callTool({ name: 'workflow_read', arguments: { id: otherId, file: join(dir, 'other.json'), overwrite: true } })).isError);
+  assert(!(await client.callTool({ name: 'workflow_download', arguments: { id: otherId, file: join(dir, 'other.json'), overwrite: true } })).isError);
 });
 
 test('bridge ignores another page response and cancels requests on tab close/disconnect/timeout', async t => {
