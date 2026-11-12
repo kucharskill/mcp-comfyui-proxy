@@ -58,7 +58,7 @@ test('timeout and browser launch failure do not leave sessions', async t => {
   assert.deepEqual(sessions.status(), { sessions: [] });
 });
 
-test('HTTP streams bodies, cookies stay isolated, auth passes without retention, WS closes', async t => {
+test('HTTP streams bodies, cookies and authorization stay isolated, WS closes', async t => {
   const seen: { cookie?: string; authorization?: string; url?: string; origin?: string }[] = [];
   const upstream = createServer(async (req, res) => {
     seen.push({ cookie: req.headers.cookie, authorization: req.headers.authorization, url: req.url, origin: req.headers.origin });
@@ -83,11 +83,19 @@ test('HTTP streams bodies, cookies stay isolated, auth passes without retention,
   assert.doesNotMatch(seen.at(-1)?.cookie ?? '', /foreign/);
   assert.equal(seen.at(-1)?.authorization, 'Bearer once');
   assert.equal(seen.at(-1)?.origin, new URL(url).origin);
-  await fetch(a.url + 'check'); assert.equal(seen.at(-1)?.authorization, undefined);
-  await fetch(b.url + 'check'); assert.equal(seen.at(-1)?.cookie, undefined);
+  await fetch(a.url + 'check'); assert.equal(seen.at(-1)?.authorization, 'Bearer once');
+  await fetch(b.url + 'check');
+  assert.equal(seen.at(-1)?.cookie, undefined);
+  assert.equal(seen.at(-1)?.authorization, undefined);
+  assert.equal(a.status().authorization_present, true);
+  assert.equal(b.status().authorization_present, false);
   assert.match(a.requestHeaders(new URL('base/check', url).href).cookie, /sid=secret/);
+  assert.equal(a.requestHeaders().authorization, 'Bearer once');
   assert.throws(() => a.requestHeaders('https://example.com/'), /CROSS_ORIGIN/);
   assert(!JSON.stringify(a.status()).includes('secret'));
+  assert(!JSON.stringify(a.status()).includes('Bearer once'));
+  await fetch(a.url + 'check', { headers: { authorization: 'Bearer replacement' } });
+  assert.equal(a.requestHeaders().authorization, 'Bearer replacement');
   const binary = Buffer.from([0, 255, 1, 127]);
   assert.deepEqual(Buffer.from(await (await fetch(a.url + 'upload?q=1', { method: 'POST', body: binary })).arrayBuffer()), binary);
   assert.equal(seen.at(-1)?.url, '/base/upload?q=1');
@@ -105,6 +113,8 @@ test('HTTP streams bodies, cookies stay isolated, auth passes without retention,
   const closed = once(ws, 'close');
   // a.close is deliberately tested once here; cleanup uses an already closed server.
   await a.close(); await closed;
+  assert.deepEqual(a.requestHeaders(), {});
+  assert.equal(a.status().authorization_present, false);
   await fetch(b.url + 'logout');
   await assert.rejects(fetch(a.url));
 });
@@ -187,15 +197,17 @@ test('untrusted HTTPS supports probing, Basic Auth, secure cookies and WSS', asy
   const login = await fetch(session.proxy_url + 'login', { headers: { authorization: credentials } });
   assert.equal(login.status, 200);
   assert.equal(login.headers.get('set-cookie'), null);
-  const authenticated = await fetch(session.proxy_url, { headers: { authorization: credentials } });
+  const authenticated = await fetch(session.proxy_url);
   assert.equal(await authenticated.text(), 'sid=secret');
-  // Browser credentials pass through per request; the proxy does not remember them.
-  assert.equal((await fetch(session.proxy_url)).status, 401);
-  const ws = new WebSocket(session.proxy_url.replace('http:', 'ws:') + 'ws', { headers: { authorization: credentials } });
+  // Once captured from HTTP, credentials are also reused for WSS upgrades.
+  const ws = new WebSocket(session.proxy_url.replace('http:', 'ws:') + 'ws');
   const first = once(ws, 'message');
   await once(ws, 'open');
   assert.equal(String((await first)[0]), 'sid=secret');
   ws.close(); await once(ws, 'close');
   const status = JSON.stringify(sessions.status());
   assert(!status.includes('secret') && !status.includes(credentials));
+  const replacement = await sessions.connect(url) as Status;
+  assert.equal((await fetch(replacement.proxy_url)).status, 401);
+  assert.throws(() => sessions.status(session.session_id), /SESSION_NOT_FOUND/);
 });

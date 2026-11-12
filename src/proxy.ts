@@ -11,6 +11,7 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
   let lastActivity: string | null = null;
   let lastError: string | null = null;
   let localUrl = '';
+  let authorization: string | undefined;
   const capture = (cookies: string[], url: string) => {
     for (const cookie of cookies) jar.setCookieSync(cookie, url, { ignoreError: true });
   };
@@ -28,11 +29,13 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
     const headers: Record<string, string> = {};
     const cookie = jar.getCookieStringSync(url);
     if (cookie) headers.cookie = cookie;
+    if (authorization) headers.authorization = authorization;
     return headers;
   };
   const prepare = (req: IncomingMessage) => {
     requests++;
     lastActivity = new Date().toISOString();
+    if (req.headers.authorization) authorization = req.headers.authorization;
     delete req.headers.cookie;
     Object.assign(req.headers, requestHeaders(upstreamUrl(req)));
     for (const name of ['origin', 'referer'] as const) {
@@ -112,12 +115,13 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
   }
   return {
     url: localUrl + '/', requestHeaders,
-    status: () => ({ requests, last_activity: lastActivity, last_error: lastError,
+    status: () => ({ requests, last_activity: lastActivity, last_error: lastError, authorization_present: Boolean(authorization),
       cookie_count: (jar.serializeSync()?.cookies ?? []).filter(c => (Cookie.fromJSON(c)?.expiryTime() ?? 0) > Date.now()).length }),
     close: async () => {
       for (const socket of [...sockets, ...upstreamSockets]) socket.destroy();
       if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
       jar.removeAllCookiesSync();
+      authorization = undefined;
     },
   };
 }
