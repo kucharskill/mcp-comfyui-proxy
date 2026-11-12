@@ -23,21 +23,35 @@ test('backend_status reads external jobs without a frontend and reuses proxy coo
   const active = [{ id: 'external-running', status: 'in_progress', create_time: now - day * 3, workflow_id: uuid },
     { id: 'external-queued', status: 'pending', create_time: now - day * 2, priority: 3 }];
   const recent = [
-    { id: 'done', status: 'completed', workflow_id: uuid, execution_start_time: now - 20_000, execution_end_time: now - 5000,
+    { id: 'done', status: 'completed', workflow_id: uuid, execution_start_time: now - 20_000, execution_end_time: now - 5000, outputs_count: 2,
       outputs: { secret: 'output-secret' }, workflow: { secret: 'graph-secret' } },
-    { id: 'failed', status: 'failed', execution_end_time: now - 1000,
+    { id: 'failed', status: 'failed', execution_end_time: now - 1000, outputs_count: 1,
       execution_error: { exception_type: 'ExampleError', exception_message: 'model missing', traceback: ['traceback-secret'], current_inputs: { secret: 'input-secret' } } },
     { id: 'long-render-finished-today', status: 'completed', create_time: now - day * 3, execution_start_time: now - day * 2, execution_end_time: now - 100 },
     { id: 'old', status: 'completed', execution_end_time: now - day * 2 },
+    { id: '13-hours-old', status: 'completed', execution_end_time: now - 13 * 3_600_000, outputs_count: 100 },
     { id: 'undated', status: 'completed' },
   ];
   let requests = 0;
   const upstream = createServer((req, res) => {
     if (req.url === '/') { res.end('backend'); return; }
     if (req.url === '/login') { res.setHeader('set-cookie', 'sid=cookie-secret; HttpOnly; Path=/'); res.end('ok'); return; }
-    if (!req.url?.startsWith('/api/jobs?')) { res.writeHead(404).end(); return; }
+    if (req.url?.startsWith('/view?')) {
+      if (req.headers.authorization !== authorization || !req.headers.cookie?.includes('sid=cookie-secret')) { res.writeHead(401).end(); return; }
+      res.end('file-bytes'); return;
+    }
+    if (!req.url?.startsWith('/api/jobs')) { res.writeHead(404).end(); return; }
     requests++;
     if (req.headers.authorization !== authorization || !req.headers.cookie?.includes('sid=cookie-secret')) { res.writeHead(401).end(); return; }
+    if (req.url === '/api/jobs/done') {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ outputs: { '1': {
+        images: [{ filename: 'image ą.png', subfolder: 'folder & one', type: 'output', metadata: { secret: 'metadata-secret' } }],
+        gifs: [{ filename: 'render #1.mp4', subfolder: 'movies', type: 'output', format: 'video/h264' }],
+        text: ['text-secret'], animated: [true],
+      } }, workflow: { secret: 'graph-secret' } })); return;
+    }
+    if (req.url === '/api/jobs/failed') { res.writeHead(404).end(); return; }
     const statuses = new URL(req.url, 'http://local').searchParams.get('status');
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ jobs: statuses === 'pending,in_progress' ? active : recent }));
@@ -52,21 +66,32 @@ test('backend_status reads external jobs without a frontend and reuses proxy coo
   assert(!reply.isError);
   assert((await client.callTool({ name: 'backend_status', arguments: { id: 'w1' } })).isError);
   const data = JSON.parse((reply.content as { text: string }[])[0].text).backends[0];
-  assert.equal(data.ok, true); assert.equal(requests, 2);
+  assert.equal(data.ok, true); assert.equal(requests, 4);
   assert.deepEqual(data.active.map((job: { prompt_id: string }) => job.prompt_id), ['external-running', 'external-queued']);
   assert.equal(data.active[0].workflow_uuid, uuid);
   assert.equal(data.active[0].elapsed_seconds, null);
   assert.equal(data.active[1].workflow_uuid, null);
   assert.deepEqual(data.recent.map((job: { prompt_id: string }) => job.prompt_id), ['done', 'failed', 'long-render-finished-today']);
   assert.equal(data.recent[0].elapsed_seconds, 15);
+  const files = data.recent[0].outputs;
+  assert.equal(files.length, 2);
+  assert.deepEqual(files.map((file: { filename: string }) => file.filename), ['image ą.png', 'render #1.mp4']);
+  const imageUrl = new URL(files[0].url);
+  assert.equal(imageUrl.origin, new URL(session.proxy_url).origin);
+  assert.equal(imageUrl.pathname, '/view');
+  assert.equal(imageUrl.searchParams.get('filename'), 'image ą.png');
+  assert.equal(imageUrl.searchParams.get('subfolder'), 'folder & one');
+  assert.equal(imageUrl.searchParams.get('type'), 'output');
+  assert.equal(await (await fetch(files[0].url)).text(), 'file-bytes');
   assert.equal(data.recent[1].error.exception_message, 'model missing');
+  assert.equal(data.recent[1].outputs_error, 'BACKEND_HTTP_404');
   assert.equal(data.undated_history_count, 1);
-  for (const secret of ['output-secret', 'graph-secret', 'traceback-secret', 'input-secret', 'cookie-secret', authorization]) assert(!JSON.stringify(data).includes(secret));
+  for (const secret of ['output-secret', 'graph-secret', 'traceback-secret', 'input-secret', 'cookie-secret', 'metadata-secret', 'text-secret', authorization]) assert(!JSON.stringify(data).includes(secret));
   assert.match(JSON.stringify(await sessions.status(session.session_id)), /"browser_connections":0/);
 });
 
-test('24h cutoff includes its exact boundary and backend failures remain explicit per session', async t => {
-  const now = 1_800_000_000_000, cutoff = now - 86_400_000;
+test('12h completion cutoff includes its exact boundary and backend failures remain explicit per session', async t => {
+  const now = 1_800_000_000_000, cutoff = now - 43_200_000;
   let mode = 'ok';
   const upstream = createServer((req, res) => {
     if (req.url === '/') { res.end('backend'); return; }
@@ -77,6 +102,7 @@ test('24h cutoff includes its exact boundary and backend failures remain explici
     res.end(JSON.stringify({ jobs: active ? [] : [
       { id: 'boundary', status: 'completed', execution_end_time: cutoff },
       { id: 'older', status: 'completed', execution_end_time: cutoff - 1 },
+      { id: 'recently-created-without-end', status: 'completed', create_time: now },
     ] }));
   });
   const url = await listen(upstream), sessions = new Sessions(async () => {}, 1000, null);
