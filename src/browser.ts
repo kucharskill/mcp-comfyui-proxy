@@ -72,26 +72,40 @@ export class BrowserBridge {
     socket.send(JSON.stringify({ type: 'welcome', protocol: 1, backend_url: this.backendUrl }));
   }
   status() {
-    return { browser_connections: this.connections.size, workflow_tabs: [...this.connections.values()].flatMap(c =>
+    return { browser_connections: this.connections.size, workflows_opened: [...this.connections.values()].flatMap(c =>
       c.tabs.map(({ workflow_tab_id: _internal, ...tab }) => tab)) };
   }
   hasWorkflow(id: string) {
     return [...this.connections].some(([socket, c]) => socket.readyState === WebSocket.OPEN && c.tabs.some(t => t.id === id));
   }
-  newWorkflow() {
+  openedWorkflow(path: string) {
+    for (const [socket, connection] of this.connections) if (socket.readyState === WebSocket.OPEN) {
+      const found = connection.tabs.find(tab => !tab.temporary && tab.path === path);
+      if (found) return found.id;
+    }
+  }
+  private selectedPage() {
     let selected: [WebSocket, Connection] | undefined;
     for (const entry of this.connections) if (entry[0].readyState === WebSocket.OPEN && (!selected || entry[1].focus > selected[1].focus)) selected = entry;
-    if (!selected) return Promise.reject(new Error('BROWSER_NOT_CONNECTED'));
-    return this.send(selected[0], selected[1], undefined, 'new');
+    if (!selected) throw new Error('BROWSER_NOT_CONNECTED');
+    return selected;
+  }
+  async newWorkflow() {
+    const [socket, connection] = this.selectedPage();
+    return this.send(socket, connection, undefined, 'new');
+  }
+  async openWorkflow(path: string) {
+    const [socket, connection] = this.selectedPage();
+    return this.send(socket, connection, undefined, 'open', { path });
   }
   request(workflowId: string, method: WorkflowMethod, workflow?: unknown, name?: string) {
     const found = [...this.connections].find(([socket, c]) => socket.readyState === WebSocket.OPEN && c.tabs.some(t => t.id === workflowId));
     if (!found) return Promise.reject(new Error('WORKFLOW_NOT_FOUND'));
     const [socket, connection] = found;
     const tab = connection.tabs.find(t => t.id === workflowId)!.workflow_tab_id;
-    return this.send(socket, connection, tab, method, workflow, name);
+    return this.send(socket, connection, tab, method, { workflow, name });
   }
-  private send(socket: WebSocket, connection: Connection, tab: string | undefined, method: WorkflowMethod | 'new', workflow?: unknown, name?: string) {
+  private send(socket: WebSocket, connection: Connection, tab: string | undefined, method: WorkflowMethod | 'new' | 'open', params: { workflow?: unknown; name?: string; path?: string } = {}) {
     const id = randomUUID();
     this.log('workflow.request', { request_id: id, method });
     return new Promise<unknown>((resolve, reject) => {
@@ -99,13 +113,13 @@ export class BrowserBridge {
         connection.pending.delete(id); this.log('workflow.timeout', { request_id: id, method });
         reject(new Error('BROWSER_TIMEOUT_OUTCOME_UNKNOWN'));
       }, this.timeout);
-      connection.pending.set(id, { tab, timer, allowNewTab: method === 'new' || method === 'save', resolve: value => {
+      connection.pending.set(id, { tab, timer, allowNewTab: method === 'new' || method === 'save' || method === 'open', resolve: value => {
         const { workflow_tab_id: internal, ...result } = value as Record<string, unknown>;
         const workflowId = connection.tabs.find(t => t.workflow_tab_id === internal)?.id;
         if (!workflowId) { reject(new Error('WORKFLOW_NOT_FOUND')); return; }
-        this.log(result.accepted === false ? 'workflow.rejected' : 'workflow.completed', { request_id: id, method }); resolve({ ...result, id: workflowId }); },
+        this.log(result.accepted === false || result.error ? 'workflow.rejected' : 'workflow.completed', { request_id: id, method }); resolve({ ...result, id: workflowId }); },
         reject: error => { this.log('workflow.failed', { request_id: id, method, code: error.message }); reject(error); } });
-      socket.send(JSON.stringify({ type: 'request', request_id: id, workflow_tab_id: tab, method, workflow, name }));
+      socket.send(JSON.stringify({ type: 'request', request_id: id, workflow_tab_id: tab, method, ...params }));
     });
   }
   close() {

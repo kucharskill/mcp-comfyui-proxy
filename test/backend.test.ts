@@ -135,6 +135,48 @@ test('backend_inputs_list preserves root names and order, uses proxy auth and re
   assert.equal(requests, 7);
 });
 
+test('backend_workflow_list reads recursive metadata once through session auth without downloading graphs', async t => {
+  const authorization = 'Basic ' + Buffer.from('workflow-user:workflow-secret').toString('base64');
+  const files = [
+    { path: 'project/scene ą.json', size: 120, modified: 1794480000000, created: 1794470000000 },
+    { path: 'root.json', size: 200, modified: 1794490000000 },
+    { path: 'notes.txt', size: 4, modified: 1794490000000 },
+  ];
+  let requests = 0, mode = 'ok';
+  const upstream = createServer((req, res) => {
+    if (req.url === '/') { res.end('backend'); return; }
+    if (req.url === '/login') { res.setHeader('set-cookie', 'sid=workflow-cookie; HttpOnly; Path=/'); res.end('ok'); return; }
+    requests++;
+    const url = new URL(req.url!, 'http://local');
+    assert.equal(url.pathname, '/userdata');
+    assert.deepEqual(Object.fromEntries(url.searchParams), { dir: 'workflows', recurse: 'true', full_info: 'true' });
+    if (req.headers.authorization !== authorization || !req.headers.cookie?.includes('sid=workflow-cookie')) { res.writeHead(401).end(); return; }
+    if (mode === 'missing') { res.writeHead(404).end(); return; }
+    if (mode === 'login') { res.end('<html>login</html>'); return; }
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(mode === 'empty' ? [] : mode === 'invalid' ? ['only-path.json'] : files));
+  });
+  const sessions = new Sessions(async () => {}, 1000, null), app = await startMcp(0, sessions);
+  const client = new Client({ name: 'workflow-list-test', version: '1' });
+  t.after(async () => { await client.close(); await app.close(); await close(upstream); });
+  const session = await sessions.connect(await listen(upstream)) as { session_id: string; proxy_url: string };
+  await fetch(session.proxy_url + 'login', { headers: { authorization } });
+  await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
+  const reply = await client.callTool({ name: 'backend_workflow_list', arguments: { session_id: session.session_id } });
+  assert(!reply.isError);
+  assert.deepEqual(JSON.parse((reply.content as { text: string }[])[0].text), {
+    session_id: session.session_id, workflows: files.slice(0, 2).map(file => ({ ...file, path: 'workflows/' + file.path })),
+  });
+  assert.equal(requests, 1);
+  assert.match(JSON.stringify(await sessions.status(session.session_id)), /"browser_connections":0/);
+  mode = 'empty'; assert.deepEqual((await sessions.backendWorkflowList(session.session_id)).workflows, []);
+  for (const [nextMode, error] of [['missing', /BACKEND_HTTP_404/], ['login', /BACKEND_INVALID_WORKFLOW_LIST/], ['invalid', /BACKEND_INVALID_WORKFLOW_LIST/]] as const) {
+    mode = nextMode; await assert.rejects(sessions.backendWorkflowList(session.session_id), error);
+  }
+  await assert.rejects(sessions.backendWorkflowList('unknown'), /SESSION_NOT_FOUND/);
+  assert.equal(requests, 5);
+});
+
 test('12h completion cutoff includes its exact boundary and backend failures remain explicit per session', async t => {
   const now = 1_800_000_000_000, cutoff = now - 43_200_000;
   let mode = 'ok';

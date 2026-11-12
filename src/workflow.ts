@@ -16,6 +16,12 @@ export function summary(result: z.infer<typeof workflowResultSchema>) {
   return { ...rest, format: 'comfyui-workflow', nodes: workflow.nodes.length, links: workflow.links.length };
 }
 export async function readWorkflow(file: string) { return workflowSchema.parse(JSON.parse(await readFile(file, 'utf8'))); }
+export function workflowPath(value: string) {
+  const normalized = value.replace(/\\/g, '/');
+  if (!normalized.startsWith('workflows/') || !/\.json$/i.test(normalized) || /[\0:]/.test(normalized)
+    || normalized.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('INVALID_WORKFLOW_PATH');
+  return normalized;
+}
 export async function writeWorkflow(file: string, workflow: unknown, overwrite: boolean) {
   const temp = `${file}.mcp-${randomUUID()}.tmp`;
   try {

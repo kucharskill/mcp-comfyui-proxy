@@ -1,4 +1,5 @@
 import * as z from 'zod/v4';
+import { workflowPath } from './workflow.js';
 
 const jobSchema = z.object({
   id: z.string(), status: z.string(), workflow_id: z.string().nullish(), priority: z.number().nullish(),
@@ -25,6 +26,15 @@ export async function backendInputsList(proxyUrl: string) {
     new URL('internal/files/input', proxyUrl), 'BACKEND_INVALID_INPUTS_RESPONSE'));
   if (!result.success) throw new Error('BACKEND_INVALID_INPUTS_RESPONSE');
   return { root_only: result.data.every(file => !/[\\/]/.test(file)), files: result.data };
+}
+
+export async function backendWorkflowList(proxyUrl: string) {
+  const url = new URL('userdata', proxyUrl);
+  url.search = new URLSearchParams({ dir: 'workflows', recurse: 'true', full_info: 'true' }).toString();
+  const result = z.array(z.object({ path: z.string(), size: z.number().nonnegative(), modified: z.number(), created: z.number().optional() })).safeParse(
+    await readJson(url, 'BACKEND_INVALID_WORKFLOW_LIST'));
+  if (!result.success) throw new Error('BACKEND_INVALID_WORKFLOW_LIST');
+  return { workflows: result.data.filter(file => /\.json$/i.test(file.path)).map(file => ({ ...file, path: workflowPath('workflows/' + file.path) })) };
 }
 
 async function jobs(proxyUrl: string, statuses: string) {

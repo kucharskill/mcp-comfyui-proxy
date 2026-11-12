@@ -5,9 +5,10 @@ import open from 'open';
 import { createSessionProxy } from './proxy.js';
 import { createSessionLog, describeUrl } from './log.js';
 import { PortPreferences, portPreferencesFile } from './ports.js';
-import { backendStatus, backendInputsList } from './backend.js';
+import { backendStatus, backendInputsList, backendWorkflowList } from './backend.js';
 import { backendUpload, backendDownload, type BackendFileType } from './files.js';
 import type { WorkflowMethod } from './browser.js';
+import { workflowPath } from './workflow.js';
 
 export function normalizeUrl(input: string) {
   const url = new URL(input);
@@ -99,6 +100,24 @@ export class Sessions {
     const session = this.sessions.get(sessionId);
     if (!session) return Promise.reject(new Error('SESSION_NOT_FOUND'));
     return session.proxy.browser.newWorkflow();
+  }
+  workflowOpen(sessionId: string, path: string) {
+    return this.serial(async () => {
+      const session = this.sessions.get(sessionId);
+      if (!session) throw new Error('SESSION_NOT_FOUND');
+      path = workflowPath(path);
+      const id = session.proxy.browser.openedWorkflow(path);
+      if (id) return { error: 'WORKFLOW_ALREADY_OPEN', session_id: sessionId, id };
+      const data = await session.proxy.browser.openWorkflow(path) as Record<string, unknown>;
+      return { session_id: sessionId, ...data };
+    });
+  }
+  async backendWorkflowList(sessionId: string) {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new Error('SESSION_NOT_FOUND');
+    const data = await backendWorkflowList(session.proxy.url);
+    session.log.write('backend.workflow_list', { count: data.workflows.length });
+    return { session_id: sessionId, ...data };
   }
   workflowRequest(workflowId: string, method: WorkflowMethod, workflow?: unknown, name?: string) {
     const session = [...this.sessions.values()].find(s => s.proxy.browser.hasWorkflow(workflowId));

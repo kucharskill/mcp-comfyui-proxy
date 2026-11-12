@@ -50,8 +50,8 @@ test('file-only workflow tools route across pages and sessions and preserve work
   await publish(pageA, [tab('a')]); await publish(pageB, [tab('b')]);
   await publish(otherPage, [tab('a')]);
   const getId = async (sessionId: string, name: string) => {
-    const status = await sessions.status(sessionId) as { workflow_tabs: { id: string; name: string }[] };
-    return status.workflow_tabs.find(t => t.name === name)!.id;
+    const status = await sessions.status(sessionId) as { workflows_opened: { id: string; name: string }[] };
+    return status.workflows_opened.find(t => t.name === name)!.id;
   };
   const workflowId = await getId(a.session_id, 'a'), otherId = await getId(b.session_id, 'a');
   assert.match(JSON.stringify(await sessions.status(a.session_id)), new RegExp(graph.id));
@@ -148,8 +148,8 @@ test('bridge ignores another page response and cancels requests on tab close/dis
   const a = await browser(url), b = await browser(url);
   t.after(async () => { a.terminate(); b.terminate(); bridge.close(); await stop(server); });
   await publish(a, [tab('a')]); await publish(b, [tab('b')]);
-  const idA = bridge.status().workflow_tabs.find(t => t.name === 'a')!.id;
-  const idB = bridge.status().workflow_tabs.find(t => t.name === 'b')!.id;
+  const idA = bridge.status().workflows_opened.find(t => t.name === 'a')!.id;
+  const idB = bridge.status().workflows_opened.find(t => t.name === 'b')!.id;
   const requested = once(a, 'message');
   const read = bridge.request(idA, 'read');
   const request = JSON.parse(String((await requested)[0]));
@@ -162,7 +162,7 @@ test('bridge ignores another page response and cancels requests on tab close/dis
   const disconnected = assert.rejects(bridge.request(idB, 'read'), /BROWSER_DISCONNECTED/);
   b.close(); await once(b, 'close'); await disconnected;
   await publish(a, [tab('a')]);
-  const reopenedId = bridge.status().workflow_tabs.find(t => t.name === 'a')!.id;
+  const reopenedId = bridge.status().workflows_opened.find(t => t.name === 'a')!.id;
   await assert.rejects(bridge.request(reopenedId, 'replace', graph), /BROWSER_TIMEOUT_OUTCOME_UNKNOWN/);
   assert.equal(bridge.status().browser_connections, 1);
 });
@@ -209,8 +209,8 @@ test('workflow_new follows focus events, falls back to first connection and retu
     const response = await client.callTool({ name: 'workflow_new', arguments: { session_id: session.session_id } });
     assert(!response.isError, JSON.stringify(response));
     const value = JSON.parse((response.content as { text: string }[])[0].text);
-    const status = await sessions.status(session.session_id) as { workflow_tabs: { id: string; path: string | null; active: boolean }[] };
-    assert(status.workflow_tabs.some(tab => tab.id === value.id && tab.active));
+    const status = await sessions.status(session.session_id) as { workflows_opened: { id: string; path: string | null; active: boolean }[] };
+    assert(status.workflows_opened.some(tab => tab.id === value.id && tab.active));
     assert(!('workflow' in value) && !('workflow_tab_id' in value));
     return value;
   };
@@ -232,4 +232,62 @@ test('workflow_new follows focus events, falls back to first connection and retu
   await assert.rejects(sessions.workflowNew('unknown'), /SESSION_NOT_FOUND/);
   second.close(); await once(second, 'close');
   await assert.rejects(sessions.workflowNew(session.session_id), /BROWSER_NOT_CONNECTED/);
+});
+
+test('workflow_open returns existing ids across pages without activation and serializes simultaneous opens', async t => {
+  const upstream = createServer((_req, res) => res.end('backend'));
+  const sessions = new Sessions(async () => {}, 1000, null), app = await startMcp(0, sessions);
+  const client = new Client({ name: 'workflow-open-test', version: '1' });
+  const sockets: WebSocket[] = [];
+  t.after(async () => { for (const socket of sockets) socket.terminate(); await client.close(); await app.close(); await stop(upstream); });
+  const session = await sessions.connect(await listen(upstream)) as { session_id: string; proxy_url: string };
+  const first = await browser(session.proxy_url.slice(0, -1)), focused = await browser(session.proxy_url.slice(0, -1));
+  sockets.push(first, focused);
+  const saved = { ...tab('saved'), path: 'workflows/existing.json', temporary: false, modified: true };
+  await publish(first, [saved]); await publish(focused, [tab('other')]);
+  focused.send(JSON.stringify({ type: 'focus' })); await publish(focused, [tab('other')]);
+  let firstRequests = 0, openRequests = 0;
+  first.on('message', () => { firstRequests++; });
+  const items = [{ ...tab('other'), path: null as string | null }];
+  focused.on('message', async raw => {
+    const message = JSON.parse(raw.toString());
+    if (message.type !== 'request') return;
+    assert.equal(message.method, 'open'); openRequests++;
+    if (message.path === 'workflows/missing.json') {
+      focused.send(JSON.stringify({ type: 'result', request_id: message.request_id, ok: false, error: { code: 'WORKFLOW_NOT_FOUND' } })); return;
+    }
+    const item = { ...tab('opened-' + openRequests), path: message.path, temporary: false };
+    for (const previous of items) previous.active = false;
+    items.push(item); await publish(focused, items);
+    focused.send(JSON.stringify({ type: 'result', request_id: message.request_id, ok: true, result: {
+      workflow_tab_id: item.workflow_tab_id, name: item.name, path: item.path, modified: false, temporary: false,
+      ...(message.path === 'workflows/race.json' ? { error: 'WORKFLOW_ALREADY_OPEN' } : {}),
+    } }));
+  });
+  await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
+  const initial = await sessions.status(session.session_id) as { workflows_opened: { id: string; path: string | null }[] };
+  assert(!('workflow_tabs' in initial));
+  const existingId = initial.workflows_opened.find(tab => tab.path === saved.path)!.id;
+  const open = (path: string) => client.callTool({ name: 'workflow_open', arguments: { session_id: session.session_id, path } });
+  const duplicate = await open(saved.path);
+  assert(duplicate.isError);
+  assert.deepEqual(JSON.parse((duplicate.content as { text: string }[])[0].text), { error: 'WORKFLOW_ALREADY_OPEN', session_id: session.session_id, id: existingId });
+  assert.equal(openRequests, 0); assert.equal(firstRequests, 0);
+  const pair = await Promise.all([open('workflows/project/scene.json'), open('workflows/project/scene.json')]);
+  assert(!pair[0].isError && pair[1].isError);
+  const opened = JSON.parse((pair[0].content as { text: string }[])[0].text);
+  assert.equal(opened.path, 'workflows/project/scene.json'); assert.equal(opened.session_id, session.session_id);
+  assert.equal(JSON.parse((pair[1].content as { text: string }[])[0].text).id, opened.id);
+  assert.equal(openRequests, 1); assert.equal(firstRequests, 0);
+  const unchanged = await sessions.status(session.session_id) as { workflows_opened: { id: string; modified: boolean; active: boolean }[] };
+  assert(unchanged.workflows_opened.find(tab => tab.id === existingId)!.modified);
+  const race = await open('workflows/race.json');
+  assert(race.isError); assert.match(JSON.stringify(race), /WORKFLOW_ALREADY_OPEN/);
+  assert((await open('workflows/missing.json')).isError);
+  const before = openRequests;
+  for (const invalid of ['../outside.json', 'workflows/../outside.json', 'http://other/file.json', 'workflows/notes.txt']) {
+    assert((await open(invalid)).isError);
+  }
+  assert.equal(openRequests, before);
+  await assert.rejects(sessions.workflowOpen('unknown', saved.path), /SESSION_NOT_FOUND/);
 });

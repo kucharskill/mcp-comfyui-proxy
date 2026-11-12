@@ -125,6 +125,26 @@ console.log('[ComfyUI MCP] Injected script loaded');
     ready(opened);
     return metadata(opened);
   }
+  async function openWorkflow(path) {
+    if (typeof path !== 'string' || !path.startsWith('workflows/') || !/\.json$/i.test(path) ||
+      /[\\\0:]/.test(path) || path.split('/').some(part => !part || part === '.' || part === '..')) fail('INVALID_WORKFLOW_PATH');
+    const existing = workflows.openWorkflows.find(wf => !wf.isTemporary && wf.path === path);
+    if (existing) return { ...metadata(existing), error: 'WORKFLOW_ALREADY_OPEN' };
+    if (typeof workflows.syncWorkflows !== 'function' || typeof workflows.getWorkflowByPath !== 'function') fail('OPEN_UNSUPPORTED');
+    if (app.configuringGraph || app.pendingGraphLoads?.size || workflows.isBusy) fail('EDITOR_BUSY');
+    await workflows.syncWorkflows();
+    const wf = workflows.getWorkflowByPath(path);
+    if (!wf || wf.isTemporary) fail('WORKFLOW_NOT_FOUND');
+    workflows.activeWorkflow?.changeTracker?.captureCanvasState();
+    try { await wf.load(); }
+    catch (error) { if (/\b404\b/.test(error.message)) fail('WORKFLOW_NOT_FOUND'); fail('OPEN_FAILED'); }
+    const loaded = await app.loadGraphData(clone(wf.activeState), true, true, wf, { skipAssetScans: true, silentAssetErrors: true, deferWarnings: true });
+    if (loaded === false || loaded === undefined) fail('LOAD_FAILED');
+    const opened = workflows.openWorkflows.find(item => item.path === path);
+    if (!opened) fail('TAB_CLOSED');
+    ready(opened);
+    return metadata(opened);
+  }
   async function save(wf, name) {
     if (typeof workflows.saveWorkflow !== 'function' || typeof wf.changeTracker?.prepareForSave !== 'function') fail('SAVE_UNSUPPORTED');
     if (name === undefined && wf.isTemporary) fail('NAME_REQUIRED');
@@ -180,6 +200,7 @@ console.log('[ComfyUI MCP] Injected script loaded');
   }
   async function operate(message) {
     if (message.method === 'new') return createWorkflow();
+    if (message.method === 'open') return openWorkflow(message.path);
     if (!['read', 'replace', 'run', 'save'].includes(message.method)) fail('UNKNOWN_METHOD');
     if (message.method === 'replace') validateGraph(message.workflow);
     const wf = await activate(message.workflow_tab_id);
