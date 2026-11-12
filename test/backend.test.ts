@@ -90,6 +90,54 @@ test('backend_status reads external jobs without a frontend and reuses proxy coo
   assert.match(JSON.stringify(await sessions.status(session.session_id)), /"browser_connections":0/);
 });
 
+test('backend_inputs_list preserves root names and order, uses proxy auth and reports failures without extra requests', async t => {
+  const authorization = 'Basic ' + Buffer.from('input-user:input-password').toString('base64');
+  const files = ['newest ą.png [input]', 'older.mp4 [input]'];
+  let mode = 'ok', requests = 0;
+  const upstream = createServer((req, res) => {
+    if (req.url === '/') { res.end('backend'); return; }
+    if (req.url === '/login') { res.setHeader('set-cookie', 'sid=input-secret; HttpOnly; Path=/'); res.end('ok'); return; }
+    requests++;
+    assert.equal(req.url, '/internal/files/input');
+    if (req.headers.authorization !== authorization || !req.headers.cookie?.includes('sid=input-secret')) { res.writeHead(401).end(); return; }
+    if (mode === 'missing') { res.writeHead(404).end(); return; }
+    if (mode === 'login') { res.end('<html>login</html>'); return; }
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(mode === 'empty' ? [] : mode === 'invalid' ? { files }
+      : mode === 'nested' ? ['project/ref.png [input]']
+      : mode === 'windows' ? ['project\\ref.png [input]'] : files));
+  });
+  const sessions = new Sessions(async () => {}, 1000, null);
+  const app = await startMcp(0, sessions), client = new Client({ name: 'inputs-test', version: '1' });
+  t.after(async () => { await client.close(); await app.close(); await close(upstream); });
+  const session = await sessions.connect(await listen(upstream)) as { session_id: string; proxy_url: string };
+  await fetch(session.proxy_url + 'login', { headers: { authorization } });
+  await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
+  const reply = await client.callTool({ name: 'backend_inputs_list', arguments: { session_id: session.session_id } });
+  assert(!reply.isError);
+  assert.deepEqual(JSON.parse((reply.content as { text: string }[])[0].text), {
+    session_id: session.session_id, proxy_url: session.proxy_url, root_only: true, files,
+  });
+  assert.equal(requests, 1);
+  mode = 'empty';
+  const empty = await sessions.backendInputsList(session.session_id);
+  assert.deepEqual(empty.files, []); assert.equal(empty.root_only, true);
+  for (const [nextMode, filename] of [['nested', 'project/ref.png [input]'], ['windows', 'project\\ref.png [input]']]) {
+    mode = nextMode;
+    const nested = await sessions.backendInputsList(session.session_id);
+    assert.equal(nested.root_only, false); assert.deepEqual(nested.files, [filename]);
+  }
+  for (const [nextMode, message] of [['missing', /BACKEND_HTTP_404/], ['login', /BACKEND_INVALID_INPUTS_RESPONSE/], ['invalid', /BACKEND_INVALID_INPUTS_RESPONSE/]] as const) {
+    mode = nextMode;
+    const error = await client.callTool({ name: 'backend_inputs_list', arguments: { session_id: session.session_id } });
+    assert(error.isError); assert.match((error.content as { text: string }[])[0].text, message);
+  }
+  assert.equal(requests, 7);
+  await assert.rejects(sessions.backendInputsList('unknown'), /SESSION_NOT_FOUND/);
+  assert((await client.callTool({ name: 'backend_inputs_list', arguments: {} })).isError);
+  assert.equal(requests, 7);
+});
+
 test('12h completion cutoff includes its exact boundary and backend failures remain explicit per session', async t => {
   const now = 1_800_000_000_000, cutoff = now - 43_200_000;
   let mode = 'ok';

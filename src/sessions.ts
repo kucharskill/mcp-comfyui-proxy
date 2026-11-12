@@ -5,7 +5,7 @@ import open from 'open';
 import { createSessionProxy } from './proxy.js';
 import { createSessionLog, describeUrl } from './log.js';
 import { PortPreferences, portPreferencesFile } from './ports.js';
-import { backendStatus } from './backend.js';
+import { backendStatus, backendInputsList } from './backend.js';
 
 export function normalizeUrl(input: string) {
   const url = new URL(input);
@@ -97,6 +97,13 @@ export class Sessions {
     const session = [...this.sessions.values()].find(s => s.proxy.browser.hasWorkflow(workflowId));
     if (!session) return Promise.reject(new Error('WORKFLOW_NOT_FOUND'));
     return session.proxy.browser.request(workflowId, method, workflow);
+  }
+  async backendInputsList(sessionId: string) {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new Error('SESSION_NOT_FOUND');
+    const data = await backendInputsList(session.proxy.url);
+    session.log.write('backend.inputs_list', { count: data.files.length });
+    return { session_id: sessionId, proxy_url: session.proxy.url, ...data };
   }
   async backendStatus(sessionId?: string) {
     if (sessionId && !this.sessions.has(sessionId)) throw new Error('SESSION_NOT_FOUND');

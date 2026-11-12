@@ -11,13 +11,20 @@ const jobsSchema = z.object({ jobs: z.array(jobSchema) });
 type Job = z.infer<typeof jobSchema>;
 const fileSchema = z.object({ filename: z.string().min(1), subfolder: z.string().default(''), type: z.enum(['input', 'output', 'temp']).default('output') });
 
-async function readJson(url: URL) {
+async function readJson(url: URL, invalidResponse = 'BACKEND_INVALID_JOBS_RESPONSE') {
   let response: Response;
   try { response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(30_000) }); }
   catch { throw new Error('BACKEND_UNREACHABLE'); }
   if (!response.ok) { await response.body?.cancel(); throw new Error(`BACKEND_HTTP_${response.status}`); }
   try { return await response.json() as unknown; }
-  catch { throw new Error('BACKEND_INVALID_JOBS_RESPONSE'); }
+  catch { throw new Error(invalidResponse); }
+}
+
+export async function backendInputsList(proxyUrl: string) {
+  const result = z.array(z.string()).safeParse(await readJson(
+    new URL('internal/files/input', proxyUrl), 'BACKEND_INVALID_INPUTS_RESPONSE'));
+  if (!result.success) throw new Error('BACKEND_INVALID_INPUTS_RESPONSE');
+  return { root_only: result.data.every(file => !/[\\/]/.test(file)), files: result.data };
 }
 
 async function jobs(proxyUrl: string, statuses: string) {

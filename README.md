@@ -21,6 +21,7 @@ Opcjonalnie ustaw `COMFY_MCP_PORT`. Serwer i proxy nasłuchują wyłącznie na `
 | `connect` | `url` | GET z limitem 10 s, następnie nowy lokalny reverse proxy na wolnym porcie i otwarcie domyślnej przeglądarki. Zwraca krótkie `session_id` i `proxy_url`. |
 | `status` | opcjonalne `session_id` | Informacje o jednej sesji lub lista wszystkich, ze ścieżką `reverse_proxy_log_path`. Bez wartości cookies i poświadczeń. |
 | `backend_status` | opcjonalne `session_id` | Bieżące zadania backendów, także uruchomione poza MCP: wszystkie aktywne i historia z ostatnich 12 godzin. |
+| `backend_inputs_list` | `session_id` | Oryginalna lista inputów backendu, z adresem proxy i `root_only` ustalanym na podstawie zwróconych ścieżek. Bez dodatkowej rekurencji i skanowania workflow. |
 | `disconnect` | `session_id` | Zamyka proxy, HTTP i WebSocket, usuwa sesję oraz cookies. Backend działa dalej. |
 | `workflow_download` | `id`, `file`, opcjonalnie `overwrite` | Aktywuje wskazaną zakładkę i pobiera bieżący Workflow JSON, również niezapisane zmiany. Z plikiem docelowym zwraca zwięzłe podsumowanie. |
 | `workflow_upload` | `id`, `file` | Aktywuje zakładkę i podmienia graf. Bez zapisu na backendzie i bez uruchamiania generowania. |
@@ -78,6 +79,8 @@ Potwierdzenie ma postać `{"id":"w1","accepted":true,"prompt_id":"..."}`. `accep
 
 ## Stan backendu
 
+`backend_inputs_list({"session_id":"..."})` wykonuje jeden GET `/internal/files/input` przez proxy z autoryzacją sesji. Zwraca `session_id`, `proxy_url`, `root_only` i `files`: oryginalne ciągi backendu w oryginalnej kolejności, np. `["example.png [input]"]`. `root_only` wynosi `false`, jeżeli choć jedna zwrócona ścieżka zawiera `/` lub `\`; w przeciwnym razie, także dla pustej listy, wynosi `true`. Opisuje zawartość odpowiedzi, nie gwarantuje kompletności listy. Dzięki temu podfoldery zwrócone przez przyszłą wersję backendu będą widoczne bez zmian w MCP. Nie dodaje dat, rozmiarów ani typów na podstawie rozszerzeń. Nie sprawdza plików osobnymi requestami, nie przeszukuje podfolderów ani zapisanych grafów i nie wymaga otwartej strony. Błąd HTTP lub nieprawidłowa odpowiedź są błędem narzędzia. Pobranie pliku jest możliwe przez `proxy_url` i `/view?type=input&filename=...&subfolder=...`; trzeba usunąć końcowe ` [input]`, rozdzielić nazwę i ewentualny podfolder oraz zakodować parametry URL.
+
 `backend_status({})` odpytuje API wszystkich backendów podłączonych przez sesje MCP; `backend_status({"session_id":"..."})` tylko wskazaną sesję. Zwraca tablicę `backends`, z adresem, ID sesji, `ok` i danymi lub błędem. Błąd jednego backendu nie ukrywa wyników pozostałych. Nie wymaga otwartej strony i nie aktywuje żadnej zakładki. Node wykonuje dwa odczyty `/api/jobs` przez własne proxy, automatycznie korzystając z zachowanych cookies i Authorization. Dla zakończonych zadań z wynikami pobiera dodatkowo `/api/jobs/{prompt_id}`, w małych partiach, aby zebrać wszystkie pliki, a nie tylko jeden podgląd z listy. Brak endpointu, błąd autoryzacji albo odpowiedź HTML zamiast JSON są zgłaszane jawnie, zamiast pustej listy.
 
 `active` zawiera wszystkie zadania `pending` i `in_progress`, niezależnie od wieku. `recent` zawiera `completed`, `failed` i `cancelled` z ostatnich 12 godzin. Okno liczymy wyłącznie od czasu zakończenia operacji. Zadania bez czasu zakończenia nie trafiają do `recent`; ich liczbę pokazuje `undated_history_count`. Korzystamy z historii zachowanej przez backend, bez własnego archiwum i bez przypisywania wyniku do ostatniego uruchomienia workflow.
@@ -87,7 +90,7 @@ Każde zadanie zawiera `prompt_id` (backendowe ID zadania), `workflow_uuid` (bac
 ## Kod
 
 - `src/index.ts`: uruchomienie i zamknięcie procesu.
-- `src/mcp.ts`: trzy narzędzia oraz transport HTTP.
+- `src/mcp.ts`: rejestracja narzędzi oraz transport HTTP.
 - `src/sessions.ts`: sprawdzenie adresu i cykl życia sesji.
 - `src/proxy.ts`: reverse proxy, WebSocket i magazyn cookies.
 - `src/inject.ts`: dodawanie znacznika do HTML i serwowanie skryptu.
@@ -95,7 +98,7 @@ Każde zadanie zawiera `prompt_id` (backendowe ID zadania), `workflow_uuid` (bac
 - `src/workflow.ts`: format grafu oraz lokalne pliki wejścia/wyjścia.
 - `src/log.ts`: zwięzły log diagnostyczny sesji.
 - `src/ports.ts`: zapamiętywanie pierwszego portu proxy dla backendu.
-- `src/backend.ts`: odczyt metadanych kolejki i historii z 12 godzin.
+- `src/backend.ts`: odczyt metadanych kolejki, historii z 12 godzin i listy plików w głównym input/.
 
 Logi powstają w katalogu tymczasowym systemu: na Windows `%TEMP%\comfyui-mcp\<session_id>.jsonl`. `status` czeka na zapis oczekujących wpisów i zwraca ścieżkę w `reverse_proxy_log_path`, bez wczytywania treści do kontekstu agenta. `connect` wywołuje wewnętrznie tę samą metodę `status(id)`, dlatego zwraca identyczny zestaw pól. Pliki pozostają po rozłączeniu i restarcie i można je dalej czytać po wcześniej zwróconej ścieżce. Nie przechowujemy historii sesji w pamięci. Są materiałem tymczasowym i można je usuwać po zakończeniu diagnostyki.
 
