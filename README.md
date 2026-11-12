@@ -14,6 +14,8 @@ npm start
 MCP używa Streamable HTTP: `http://127.0.0.1:37861/mcp`.
 Opcjonalnie ustaw `COMFY_MCP_PORT`. Serwer i proxy nasłuchują wyłącznie na `127.0.0.1`.
 
+Do lokalnych testów uruchom `test-confy-server.cmd`. Skrypt przygotowuje ComfyUI 0.45.0 przez `uvx` w `%TEMP%\comfyui-test`, z Pythonem 3.12 i zależnościami CPU, bez Managera i wag modeli. Następnie uruchamia serwer na `http://127.0.0.1:8189/`. Pierwsze uruchomienie pobiera źródła i zależności; kolejne korzystają z gotowego środowiska. Po usunięciu katalogu przez czyszczenie TEMP to samo polecenie odtwarza instalację. Cache pakietów obsługuje istniejąca konfiguracja uv. Wymagane są `uvx` i `git` dostępne jako polecenia. Zamknięcie serwera: Ctrl+C. Skrypt nie uruchamia MCP ani nie zmienia jego połączeń.
+
 ## Narzędzia
 
 | Narzędzie | Argumenty | Działanie |
