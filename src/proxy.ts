@@ -4,9 +4,11 @@ import { createProxyServer } from 'httpxy';
 import { Cookie, CookieJar } from 'tough-cookie';
 import { describeUrl, type LogEvent } from './log.js';
 import { attachInjection, scriptPath, serveScript } from './inject.js';
+import { BrowserBridge, bridgePath } from './browser.js';
 
 export async function createSessionProxy(target: URL, initialCookies: string[] = [], log: LogEvent = () => {}) {
   const jar = new CookieJar();
+  const browser = new BrowserBridge(log);
   const sockets = new Set<Socket>();
   const upstreamSockets = new Set<Socket>();
   let requests = 0;
@@ -137,14 +139,20 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
   });
   server.on('upgrade', (req, socket, head) => {
     if (!allowed(req)) { log('ws.blocked', details(req)); socket.destroy(); return; }
+    if (new URL(req.url ?? '/', localUrl).pathname === bridgePath) {
+      browser.upgrade(req, socket as Socket, head, localUrl);
+      return;
+    }
     prepare(req);
     log('ws.connect', details(req));
     void proxy.ws(req, socket as Socket, {}, head).catch(() => { socket.destroy(); });
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+  } catch (error) { browser.close(); throw error; }
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('PROXY_LISTEN_FAILED');
   localUrl = `http://127.0.0.1:${address.port}`;
@@ -152,10 +160,11 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
     return req.headers.host === new URL(localUrl).host && (!req.headers.origin || req.headers.origin === localUrl);
   }
   return {
-    url: localUrl + '/', requestHeaders,
-    status: () => ({ requests, last_activity: lastActivity, last_error: lastError, authorization_present: Boolean(authorization),
+    url: localUrl + '/', requestHeaders, browser,
+    status: () => ({ ...browser.status(), requests, last_activity: lastActivity, last_error: lastError, authorization_present: Boolean(authorization),
       cookie_count: (jar.serializeSync()?.cookies ?? []).filter(c => (Cookie.fromJSON(c)?.expiryTime() ?? 0) > Date.now()).length }),
     close: async () => {
+      browser.close();
       for (const socket of [...sockets, ...upstreamSockets]) socket.destroy();
       if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
       jar.removeAllCookiesSync();

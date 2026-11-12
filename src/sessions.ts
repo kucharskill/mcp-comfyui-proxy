@@ -83,6 +83,11 @@ export class Sessions {
       return { disconnected: id };
     });
   }
+  workflowRequest(sessionId: string, tabId: string, method: 'read' | 'replace', workflow?: unknown) {
+    const session = this.sessions.get(sessionId);
+    if (!session) return Promise.reject(new Error('SESSION_NOT_FOUND'));
+    return session.proxy.browser.request(tabId, method, workflow);
+  }
   async close() {
     await this.serial(async () => {
       const sessions = [...this.sessions.values()];

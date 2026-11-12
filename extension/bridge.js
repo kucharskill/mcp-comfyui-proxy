@@ -1,1 +1,152 @@
 console.log('[ComfyUI MCP] Injected script loaded');
+
+(async function () {
+  if (window.top !== window.self) return;
+  window.__comfyMcpBridge?.dispose();
+  const clone = value => JSON.parse(JSON.stringify(value));
+  const fail = code => { throw Object.assign(new Error(code), { code }); };
+  let app, api, workflows, socket, stopped = false, suspended = false, reconnectTimer;
+  let unsubscribe, unwatchActions, attempts = 0, lastInventory = '', syncing = false, queue = Promise.resolve();
+  const ids = new WeakMap(), tabs = new Map();
+  window.__comfyMcpBridge = {
+    status: () => ({ connected: socket?.readyState === WebSocket.OPEN, workflow_tab_ids: [...tabs.keys()] }),
+    dispose() {
+      stopped = true; clearTimeout(reconnectTimer); unsubscribe?.(); unwatchActions?.();
+      api?.removeEventListener('graphChanged', scheduleSync);
+      window.removeEventListener('pagehide', pause); window.removeEventListener('pageshow', resume);
+      socket?.close(1000, 'Bridge disposed'); tabs.clear();
+    },
+  };
+  // Only startup waits; the inventory is maintained through ComfyUI state events.
+  for (let n = 0; n < 300 && !stopped; n++) {
+    app = window.comfyAPI?.app?.app; api = window.comfyAPI?.api?.api;
+    workflows = app?.extensionManager?.workflow;
+    if (workflows?.openWorkflows && app.isGraphReady) break;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  if (stopped || !workflows?.openWorkflows || !app?.isGraphReady) return;
+  if (typeof workflows.$subscribe !== 'function' || typeof workflows.$onAction !== 'function' ||
+      typeof app.rootGraph?.serialize !== 'function' || typeof app.loadGraphData !== 'function' || typeof api?.addEventListener !== 'function') {
+    console.warn('[ComfyUI MCP] Unsupported editor API; workflow bridge inactive'); return;
+  }
+
+  function sync() {
+    if (stopped) return;
+    const open = workflows.openWorkflows;
+    for (const [id, wf] of tabs) if (!open.includes(wf)) { tabs.delete(id); ids.delete(wf); }
+    for (const wf of open) if (!ids.has(wf)) { const id = crypto.randomUUID(); ids.set(wf, id); tabs.set(id, wf); }
+    const inventory = [...tabs].map(([id, wf]) => ({ workflow_tab_id: id, name: wf.filename ?? '',
+      active: workflows.activeWorkflow === wf, modified: Boolean(wf.isModified), temporary: Boolean(wf.isTemporary) }));
+    const encoded = JSON.stringify({ type: 'tabs', tabs: inventory });
+    if (socket?.readyState === WebSocket.OPEN && encoded !== lastInventory) { socket.send(encoded); lastInventory = encoded; }
+  }
+  function scheduleSync() {
+    if (syncing || stopped) return;
+    syncing = true; queueMicrotask(() => { syncing = false; sync(); });
+  }
+  unsubscribe = workflows.$subscribe(scheduleSync, { detached: true, flush: 'post' });
+  unwatchActions = workflows.$onAction(({ after, onError }) => { after(scheduleSync); onError(scheduleSync); }, true);
+  api.addEventListener('graphChanged', scheduleSync);
+  function requireTab(id) {
+    sync(); const wf = tabs.get(id);
+    if (!wf || !workflows.openWorkflows.includes(wf)) fail('TAB_CLOSED');
+    return wf;
+  }
+  function ready(wf) {
+    requireTab(ids.get(wf));
+    if (workflows.activeWorkflow !== wf) fail('TARGET_CHANGED');
+    if (app.configuringGraph || app.pendingGraphLoads?.size || wf.changeTracker?.changeCount > 0) fail('EDITOR_BUSY');
+  }
+  async function activate(id) {
+    const wf = requireTab(id);
+    if (workflows.activeWorkflow !== wf) {
+      if (app.configuringGraph || app.pendingGraphLoads?.size) fail('EDITOR_BUSY');
+      workflows.activeWorkflow?.changeTracker?.captureCanvasState();
+      await wf.load(); requireTab(id);
+      const baseline = clone(wf.changeTracker.initialState), dirty = wf.isModified;
+      const loaded = await app.loadGraphData(clone(wf.activeState), true, true, wf, { skipAssetScans: true, silentAssetErrors: true });
+      if (loaded === false || loaded === undefined) fail('ACTIVATION_FAILED');
+      ready(wf);
+      const rendered = clone(app.rootGraph.serialize());
+      wf.changeTracker.initialState = dirty ? baseline : clone(rendered);
+      wf.changeTracker.activeState = rendered; wf.isModified = dirty;
+    }
+    ready(wf); wf.changeTracker.captureCanvasState(); return wf;
+  }
+  function snapshot(id, wf) {
+    return { workflow_tab_id: id, modified: Boolean(wf.isModified), temporary: Boolean(wf.isTemporary), workflow: clone(app.rootGraph.serialize()) };
+  }
+  function validateGraph(graph) {
+    if (!graph || !Array.isArray(graph.nodes) || !Array.isArray(graph.links)) fail('INVALID_WORKFLOW');
+    const nodeIds = new Set();
+    for (const node of graph.nodes) {
+      if (!node || !['string', 'number'].includes(typeof node.id) || typeof node.type !== 'string' || nodeIds.has(String(node.id))) fail('INVALID_WORKFLOW');
+      nodeIds.add(String(node.id));
+    }
+    for (const link of graph.links) {
+      const from = Array.isArray(link) ? link[1] : link?.origin_id, to = Array.isArray(link) ? link[3] : link?.target_id;
+      if (!nodeIds.has(String(from)) || !nodeIds.has(String(to))) fail('INVALID_WORKFLOW');
+    }
+    const definitions = graph.definitions?.subgraphs ?? [];
+    if (!Array.isArray(definitions)) fail('INVALID_WORKFLOW');
+    const subgraphIds = new Set(definitions.map(g => g.id));
+    for (const nodes of [graph.nodes, ...definitions.map(g => g.nodes ?? [])]) for (const node of nodes) {
+      if (window.LiteGraph?.registered_node_types && !(node.type in window.LiteGraph.registered_node_types) && !subgraphIds.has(node.type)) fail('MISSING_NODE');
+    }
+  }
+  async function operate(message) {
+    if (!['read', 'replace'].includes(message.method)) fail('UNKNOWN_METHOD');
+    if (message.method === 'replace') validateGraph(message.workflow);
+    const wf = await activate(message.workflow_tab_id);
+    if (message.method === 'read') return snapshot(message.workflow_tab_id, wf);
+    const before = clone(app.rootGraph.serialize()), tracker = wf.changeTracker;
+    const baseline = clone(tracker.initialState), oldUndo = [...tracker.undoQueue], oldRedo = [...tracker.redoQueue], oldDirty = wf.isModified;
+    try {
+      const loaded = await app.loadGraphData(clone(message.workflow), true, true, wf, { skipAssetScans: true, silentAssetErrors: true });
+      if (loaded === false || loaded === undefined) fail('LOAD_FAILED');
+      ready(wf);
+      const current = wf.changeTracker;
+      current.initialState = baseline; current.activeState = clone(app.rootGraph.serialize());
+      current.undoQueue = [...oldUndo, before]; current.redoQueue = []; current.updateModified(before);
+      sync(); return { ...snapshot(message.workflow_tab_id, wf), replaced: true, saved: false };
+    } catch (error) {
+      if (workflows.activeWorkflow === wf && workflows.openWorkflows.includes(wf)) {
+        const restored = await app.loadGraphData(before, true, true, wf, { skipAssetScans: true, silentAssetErrors: true });
+        if (restored === false || restored === undefined) fail('ROLLBACK_FAILED');
+        const current = wf.changeTracker;
+        current.initialState = baseline; current.activeState = clone(app.rootGraph.serialize());
+        current.undoQueue = oldUndo; current.redoQueue = oldRedo; wf.isModified = oldDirty;
+      }
+      throw error;
+    }
+  }
+  function connect() {
+    if (stopped || suspended) return;
+    lastInventory = '';
+    const url = new URL('/_comfy_mcp/ws', location.origin); url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const connection = socket = new WebSocket(url);
+    connection.addEventListener('message', event => {
+      let message; try { message = JSON.parse(event.data); } catch { return; }
+      if (connection !== socket) return;
+      if (message.type === 'welcome') {
+        attempts = 0; sync(); console.log('[ComfyUI MCP] Workflow bridge connected');
+      } else if (message.type === 'request') {
+        queue = queue.catch(() => {}).then(async () => {
+          if (stopped || connection !== socket || connection.readyState !== WebSocket.OPEN) return;
+          let response;
+          try { response = { ok: true, result: await operate(message) }; }
+          catch (error) { response = { ok: false, error: { code: error.code ?? 'BROWSER_ERROR' } }; }
+          if (connection.readyState === WebSocket.OPEN) connection.send(JSON.stringify({ type: 'result', request_id: message.request_id, ...response }));
+        });
+      }
+    });
+    connection.addEventListener('close', () => {
+      if (connection === socket && !stopped && !suspended) reconnectTimer = setTimeout(connect, Math.min(1000 * 2 ** attempts++, 15_000));
+    });
+    connection.addEventListener('error', () => console.warn('[ComfyUI MCP] Workflow bridge connection failed'));
+  }
+  function pause() { suspended = true; clearTimeout(reconnectTimer); socket?.close(1000, 'Page suspended'); }
+  function resume() { if (suspended) { suspended = false; connect(); } }
+  window.addEventListener('pagehide', pause); window.addEventListener('pageshow', resume);
+  sync(); connect();
+})();

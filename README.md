@@ -21,6 +21,8 @@ Opcjonalnie ustaw `COMFY_MCP_PORT`. Serwer i proxy nasłuchują wyłącznie na `
 | `connect` | `url` | GET z limitem 10 s, następnie nowy lokalny reverse proxy na wolnym porcie i otwarcie domyślnej przeglądarki. Zwraca krótkie `session_id` i `proxy_url`. |
 | `status` | opcjonalne `session_id` | Informacje o jednej sesji lub lista wszystkich, ze ścieżką `reverse_proxy_log_path`. Bez wartości cookies i poświadczeń. |
 | `disconnect` | `session_id` | Zamyka proxy, HTTP i WebSocket, usuwa sesję oraz cookies. Backend działa dalej. |
+| `workflow_read` | `session_id`, `workflow_tab_id`, opcjonalnie `file`, `overwrite` | Aktywuje wskazaną zakładkę i pobiera bieżący Workflow JSON, również niezapisane zmiany. Z plikiem docelowym zwraca zwięzłe podsumowanie. |
+| `workflow_replace` | `session_id`, `workflow_tab_id`, dokładnie jedno z `file` lub `workflow` | Aktywuje zakładkę i podmienia graf. Bez zapisu na backendzie i bez uruchamiania generowania. |
 
 Przykład: `connect({"url":"http://127.0.0.1:8189/"})`.
 
@@ -38,17 +40,27 @@ Cookies upstreamu nie są zapisywane w przeglądarce. Obce cookies localhost nie
 
 Basic Auth: odpowiedź `401` i `WWW-Authenticate` przechodzą do przeglądarki, która może wyświetlić standardowe okno logowania. Po pierwszym żądaniu z `Authorization: Basic ...` proxy zapamiętuje poświadczenia. Przyszłe operacje MCP na zasobach mają otrzymywać cookies oraz Authorization przez wewnętrzne `requestHeaders(url)`, które dopuszcza wyłącznie origin backendu sesji. Nie ma jeszcze publicznego narzędzia MCP do takich requestów.
 
-To obsługuje cookies serwerowe. Logowanie wymagające czytania lub ustawiania cookies przez JS, OAuth, captcha, bezwzględne adresy w HTML i wymagania secure context mogą wymagać dalszej integracji. Nie ma jeszcze mostu przeglądarki, heartbeat ani operacji na grafach. Status potwierdza istnienie proxy, nie obecność otwartej karty. Nie ma automatycznego wykrywania zamknięcia przeglądarki.
+To obsługuje cookies serwerowe. Logowanie wymagające czytania lub ustawiania cookies przez JS, OAuth, captcha, bezwzględne adresy w HTML i wymagania secure context mogą wymagać dalszej integracji. Zamknięcie strony usuwa jej zgłoszone zakładki; heartbeat WebSocket usuwa martwe połączenia, ale nie zamyka sesji proxy.
 
 ## Injecting
 
-Proxy dodaje do odpowiedzi GET 200 typu `text/html` znacznik `<script type="module" src="/_comfy_mcp/bridge.js"></script>` przed końcem body (lub na końcu dokumentu, gdy nie ma tego znacznika). Ścieżkę obsługuje lokalnie to samo proxy. Skrypt ma na razie wyłącznie `console.log('[ComfyUI MCP] Injected script loaded')` i nie zmienia aplikacji ani grafu.
+Proxy dodaje do odpowiedzi GET 200 typu `text/html` znacznik `<script type="module" src="/_comfy_mcp/bridge.js"></script>` przed końcem body (lub na końcu dokumentu, gdy nie ma tego znacznika). Ścieżkę obsługuje lokalnie to samo proxy. Skrypt czeka do 30 sekund na gotowość API edytora ComfyUI. Na innych stronach nie uruchamia mostu. Nie używa userscriptu, GM ani proxy cookies.
 
 `responseInterceptor` z `http-proxy-middleware` rozpakowuje skompresowany HTML i przelicza długość odpowiedzi. Tylko wybrane odpowiedzi HTML są buforowane; pliki, filmy, API i WebSocket zachowują normalne strumieniowanie. HTML w kodowaniu innym niż UTF-8/ASCII jest pomijany. Usuwamy nieaktualne walidatory zmodyfikowanego HTML. HTML i skrypt otrzymują `Cache-Control: no-store`; nawigacje HTML nie wysyłają warunków do starego cache backendu.
 
 Źródło skryptu to `extension/bridge.js`; `npm run build` kopiuje je do `dist/extension/bridge.js`, skąd Node czyta je przy każdym żądaniu. Po edycji źródeł wykonaj build i odśwież kartę. Zmiana samego pliku JS nie wymaga restartu Node po buildzie.
 
 CSP pozostaje bez zmian. Polityka dopuszczająca skrypty z tego samego originu pozwala na wczytanie skryptu; bardziej restrykcyjne CSP może go zablokować. Log rozróżnia `html.injected` (z informacją o obecności CSP), `inject.script_served`, `inject.skipped` oraz `inject.error`. Samo pobranie skryptu nie jest jeszcze dowodem wykonania; na tym etapie potwierdzamy je komunikatem w konsoli przeglądarki.
+
+## Praca z grafem
+
+Gotowy edytor otwiera jeden WebSocket `/_comfy_mcp/ws` na stronę przeglądarki. To połączenie obsługuje lokalny Node, niezależnie od przekazywanego WebSocket `/ws` backendu. Wewnętrzne zakładki są monitorowane przez subskrypcje stanu ComfyUI i zdarzenie `graphChanged`, bez obserwowania DOM. `status` zwraca `browser_connections` i `workflow_tabs` z polami `workflow_tab_id`, `name`, `active`, `modified`, `temporary`. Wiele okien i kart może korzystać z jednej sesji proxy. Pełne odświeżenie strony nadaje nowe ID zakładkom.
+
+Oba narzędzia wymagają dokładnej pary `session_id` + `workflow_tab_id` ze statusu. Nie wybierają innej zakładki, gdy wskazana zniknie. Operacje na jednej stronie są kolejkowane. Najpierw aktywują wskazaną zakładkę, a następnie korzystają z `app.rootGraph.serialize()` lub `app.loadGraphData()`. Jest to zwykły ComfyUI Workflow JSON (`nodes`, `links`, grupy, pozycje, parametry, definicje subgrafów i pozostałe metadane), a nie format wykonawczy API.
+
+`workflow_replace` sprawdza podstawową strukturę grafu, zachowuje tożsamość zakładki i historię cofania. Edytor oznacza różnicę względem zapisanej wersji jako niezapisaną zmianę; wczytanie identycznej zapisanej zawartości może pozostawić zakładkę czystą. Przy błędzie ładowania most próbuje przywrócić poprzedni graf, jeżeli nadal jest w tej samej zakładce. Nie ma tokenu odczytu: podmiana może nadpisać poprawki użytkownika wykonane po odczycie. Nie ma jeszcze polecenia zapisu na backendzie ani narzędzi do assetów.
+
+Opcjonalne `file` oznacza bezwzględną lokalną ścieżkę. Odczyt z eksportem zapisuje plik i zwraca tylko ID, stan oraz liczbę klocków i połączeń. Domyślnie nie nadpisuje istniejącego pliku (`overwrite: true` zezwala na nadpisanie). Podmiana z pliku zwraca podsumowanie zamiast całego grafu. Bez `file` odczyt zwraca Workflow JSON bezpośrednio. Brak strony, zamknięta zakładka, zajęty edytor i rozłączenie kończą się błędem. Timeout nie potwierdza wyniku podmiany: trzeba ponownie odczytać stan, zamiast automatycznie ponawiać operację.
 
 ## Kod
 
@@ -57,6 +69,8 @@ CSP pozostaje bez zmian. Polityka dopuszczająca skrypty z tego samego originu p
 - `src/sessions.ts`: sprawdzenie adresu i cykl życia sesji.
 - `src/proxy.ts`: reverse proxy, WebSocket i magazyn cookies.
 - `src/inject.ts`: dodawanie znacznika do HTML i serwowanie skryptu.
+- `src/browser.ts`: połączenia stron, lista zakładek i kierowanie poleceń.
+- `src/workflow.ts`: format grafu oraz lokalne pliki wejścia/wyjścia.
 - `src/log.ts`: zwięzły log diagnostyczny sesji.
 
 Logi powstają w katalogu tymczasowym systemu: na Windows `%TEMP%\comfyui-mcp\<session_id>.jsonl`. `status` czeka na zapis oczekujących wpisów i zwraca ścieżkę w `reverse_proxy_log_path`, bez wczytywania treści do kontekstu agenta. `connect` wywołuje wewnętrznie tę samą metodę `status(id)`, dlatego zwraca identyczny zestaw pól. Pliki pozostają po rozłączeniu i restarcie i można je dalej czytać po wcześniej zwróconej ścieżce. Nie przechowujemy historii sesji w pamięci. Są materiałem tymczasowym i można je usuwać po zakończeniu diagnostyki.
