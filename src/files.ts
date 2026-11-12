@@ -9,9 +9,9 @@ import { readJson } from './backend.js';
 
 export type BackendFileType = 'input' | 'output' | 'temp';
 
-function relativePath(value: string, empty = false) {
+function relativePath(value: string) {
   const normalized = value.replace(/\\/g, '/');
-  if ((!normalized && !empty) || normalized.startsWith('/') || /^[a-z]:/i.test(normalized)
+  if (!normalized || normalized.startsWith('/') || /^[a-z]:/i.test(normalized)
     || normalized.includes('\0') || normalized.split('/').some(part => part === '..' || part === '.')) {
     throw new Error('INVALID_BACKEND_PATH');
   }
@@ -24,25 +24,22 @@ function filename(value: string) {
   return name;
 }
 
-export async function backendUpload(proxyUrl: string, file: string, name?: string, subfolder = '') {
+export async function backendUpload(proxyUrl: string, file: string, name?: string) {
   if (!path.isAbsolute(file)) throw new Error('ABSOLUTE_LOCAL_FILE_REQUIRED');
   const requestedName = filename(name ?? path.basename(file));
-  const folder = relativePath(subfolder, true);
   const info = await stat(file);
   if (!info.isFile()) throw new Error('LOCAL_FILE_REQUIRED');
   const body = new FormData();
   body.append('image', await openAsBlob(file), requestedName);
   body.append('type', 'input');
-  if (folder) body.append('subfolder', folder);
   // Omit overwrite: the backend resolves collisions and reuses identical files.
-  const uploaded = z.object({ name: z.string().min(1), subfolder: z.string(), type: z.literal('input') }).safeParse(
+  const uploaded = z.object({ name: z.string().min(1), subfolder: z.literal(''), type: z.literal('input') }).safeParse(
     await readJson(new URL('upload/image', proxyUrl), 'BACKEND_INVALID_UPLOAD_RESPONSE', {
       method: 'POST', body, signal: AbortSignal.timeout(120_000),
     }));
   if (!uploaded.success) throw new Error('BACKEND_INVALID_UPLOAD_RESPONSE');
   const actualName = filename(uploaded.data.name);
-  const actualFolder = relativePath(uploaded.data.subfolder, true);
-  return { file, path: [actualFolder, actualName].filter(Boolean).join('/'), type: uploaded.data.type, bytes: info.size };
+  return { file, path: actualName, type: uploaded.data.type, bytes: info.size };
 }
 
 export async function backendDownload(proxyUrl: string, remotePath: string, file: string, type: BackendFileType = 'input') {

@@ -5,12 +5,13 @@ import { responseInterceptor } from 'http-proxy-middleware';
 import { describeUrl, type LogEvent } from './log.js';
 
 export const scriptPath = '/_comfy_mcp/bridge.js';
-const scriptFile = new URL('../extension/bridge.js', import.meta.url);
+export const validationPath = '/_comfy_mcp/validation.js';
 
 export async function serveScript(req: IncomingMessage, res: ServerResponse, log: LogEvent) {
   if (!['GET', 'HEAD'].includes(req.method ?? '')) { res.writeHead(405, { Allow: 'GET, HEAD' }).end(); return; }
   try {
-    const source = await readFile(scriptFile);
+    const filename = new URL(req.url ?? '/', 'http://local').pathname === validationPath ? 'validation.js' : 'bridge.js';
+    const source = await readFile(new URL(`../extension/${filename}`, import.meta.url));
     res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': source.length });
     res.end(req.method === 'HEAD' ? undefined : source);
     log('inject.script_served');

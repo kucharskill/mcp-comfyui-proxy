@@ -1,3 +1,5 @@
+import { createWorkflowValidator } from './validation.js';
+
 console.log('[ComfyUI MCP] Injected script loaded');
 
 (async function () {
@@ -57,6 +59,7 @@ console.log('[ComfyUI MCP] Injected script loaded');
       typeof app.rootGraph?.serialize !== 'function' || typeof app.loadGraphData !== 'function' || typeof api?.addEventListener !== 'function') {
     console.warn('[ComfyUI MCP] Unsupported editor API; workflow bridge inactive'); return;
   }
+  const validateWorkflow = createWorkflowValidator(app);
 
   function sync() {
     if (stopped) return;
@@ -180,29 +183,17 @@ console.log('[ComfyUI MCP] Injected script loaded');
     ready(target);
     return { ...metadata(target), saved: true };
   }
-  function validateGraph(graph) {
-    if (!graph || !Array.isArray(graph.nodes) || !Array.isArray(graph.links)) fail('INVALID_WORKFLOW');
-    const nodeIds = new Set();
-    for (const node of graph.nodes) {
-      if (!node || !['string', 'number'].includes(typeof node.id) || typeof node.type !== 'string' || nodeIds.has(String(node.id))) fail('INVALID_WORKFLOW');
-      nodeIds.add(String(node.id));
-    }
-    for (const link of graph.links) {
-      const from = Array.isArray(link) ? link[1] : link?.origin_id, to = Array.isArray(link) ? link[3] : link?.target_id;
-      if (!nodeIds.has(String(from)) || !nodeIds.has(String(to))) fail('INVALID_WORKFLOW');
-    }
-    const definitions = graph.definitions?.subgraphs ?? [];
-    if (!Array.isArray(definitions)) fail('INVALID_WORKFLOW');
-    const subgraphIds = new Set(definitions.map(g => g.id));
-    for (const nodes of [graph.nodes, ...definitions.map(g => g.nodes ?? [])]) for (const node of nodes) {
-      if (window.LiteGraph?.registered_node_types && !(node.type in window.LiteGraph.registered_node_types) && !subgraphIds.has(node.type)) fail('MISSING_NODE');
-    }
-  }
   async function operate(message) {
     if (message.method === 'new') return createWorkflow();
     if (message.method === 'open') return openWorkflow(message.path);
     if (!['read', 'replace', 'run', 'save'].includes(message.method)) fail('UNKNOWN_METHOD');
-    if (message.method === 'replace') validateGraph(message.workflow);
+    let validation;
+    if (message.method === 'replace') {
+      requireTab(message.workflow_tab_id);
+      validation = await validateWorkflow(message.workflow);
+      requireTab(message.workflow_tab_id);
+      if (!validation.valid) return { workflow_tab_id: message.workflow_tab_id, error: 'WORKFLOW_VALIDATION_FAILED', validation };
+    }
     const wf = await activate(message.workflow_tab_id);
     if (message.method === 'read') return snapshot(message.workflow_tab_id, wf);
     if (message.method === 'run') return run(message.workflow_tab_id, wf);
@@ -216,7 +207,7 @@ console.log('[ComfyUI MCP] Injected script loaded');
       const current = wf.changeTracker;
       current.initialState = baseline; current.activeState = clone(app.rootGraph.serialize());
       current.undoQueue = [...oldUndo, before]; current.redoQueue = []; current.updateModified(before);
-      sync(); return { ...snapshot(message.workflow_tab_id, wf), replaced: true, saved: false };
+      sync(); return { ...snapshot(message.workflow_tab_id, wf), replaced: true, saved: false, validation };
     } catch (error) {
       if (workflows.activeWorkflow === wf && workflows.openWorkflows.includes(wf)) {
         const restored = await app.loadGraphData(before, true, true, wf, { skipAssetScans: true, silentAssetErrors: true });

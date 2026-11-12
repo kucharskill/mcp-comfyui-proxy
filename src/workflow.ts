@@ -15,7 +15,15 @@ export function summary(result: z.infer<typeof workflowResultSchema>) {
   const { workflow, ...rest } = result;
   return { ...rest, format: 'comfyui-workflow', nodes: workflow.nodes.length, links: workflow.links.length };
 }
-export async function readWorkflow(file: string) { return workflowSchema.parse(JSON.parse(await readFile(file, 'utf8'))); }
+export async function readWorkflow(file: string) {
+  const text = await readFile(file, 'utf8');
+  let graph: unknown;
+  try { graph = JSON.parse(text); }
+  catch { throw new Error('WORKFLOW_INVALID_JSON'); }
+  const result = workflowSchema.safeParse(graph);
+  if (!result.success) throw new Error('INVALID_WORKFLOW');
+  return result.data;
+}
 export function workflowPath(value: string) {
   const normalized = value.replace(/\\/g, '/');
   if (!normalized.startsWith('workflows/') || !/\.json$/i.test(normalized) || /[\0:]/.test(normalized)

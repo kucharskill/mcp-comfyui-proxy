@@ -63,7 +63,7 @@ test('file-only workflow tools route across pages and sessions and preserve work
       ok: true, result: { workflow_tab_id: 'a', workflow: graph, modified: false, temporary: true } }));
   });
   let state = structuredClone(graph);
-  let runCount = 0, rejectRun = false;
+  let runCount = 0, rejectRun = false, replaceCount = 0, rejectReplacement = false;
   pageA.on('message', raw => {
     const message = JSON.parse(raw.toString());
     if (message.type !== 'request') return;
@@ -76,7 +76,16 @@ test('file-only workflow tools route across pages and sessions and preserve work
         } : { accepted: true, prompt_id: `queued-${runCount}` }),
       } })); return;
     }
-    if (message.method === 'replace') state = message.workflow;
+    if (message.method === 'replace') {
+      replaceCount++;
+      if (rejectReplacement) {
+        pageA.send(JSON.stringify({ type: 'result', request_id: message.request_id, ok: true, result: {
+          workflow_tab_id: 'a', error: 'WORKFLOW_VALIDATION_FAILED', validation: { valid: false, validator: 'frontend', error_count: 1,
+            errors: [{ code: 'REFERENCE_MISSING', message: 'missing.png', node_id: '1', field: 'image' }] },
+        } })); return;
+      }
+      state = message.workflow;
+    }
     pageA.send(JSON.stringify({ type: 'result', request_id: message.request_id, ok: true, result: {
       workflow_tab_id: 'a', workflow: state, modified: message.method === 'replace', temporary: true,
       ...(message.method === 'replace' ? { replaced: true, saved: false } : {}),
@@ -122,6 +131,18 @@ test('file-only workflow tools route across pages and sessions and preserve work
   assert(!read.isError); assert.deepEqual(JSON.parse(await readFile(join(dir, 'read.json'), 'utf8')), changed);
   assert(!JSON.stringify(read).includes('widgets_values'));
   assert(!JSON.stringify(read).includes('workflow_tab_id'));
+  const replacedBefore = replaceCount;
+  await writeFile(input, '{invalid json');
+  const invalidJson = await client.callTool({ name: 'workflow_upload', arguments: { ...args, file: input } });
+  assert(invalidJson.isError); assert.match(JSON.stringify(invalidJson), /WORKFLOW_INVALID_JSON/);
+  assert.equal(replaceCount, replacedBefore); assert.deepEqual(state, changed);
+  await writeFile(input, JSON.stringify(graph)); rejectReplacement = true;
+  const invalidGraph = await client.callTool({ name: 'workflow_upload', arguments: { ...args, file: input } });
+  assert(invalidGraph.isError);
+  const issues = JSON.parse((invalidGraph.content as { text: string }[])[0].text);
+  assert.equal(issues.error, 'WORKFLOW_VALIDATION_FAILED'); assert.equal(issues.id, workflowId);
+  assert.equal(issues.validation.errors[0].code, 'REFERENCE_MISSING'); assert.deepEqual(state, changed);
+  rejectReplacement = false;
   const other = await client.callTool({ name: 'workflow_download', arguments: { id: otherId, file: join(dir, 'other.json') } });
   assert(!other.isError); assert.deepEqual(JSON.parse(await readFile(join(dir, 'other.json'), 'utf8')), graph);
   assert(!(await client.callTool({ name: 'workflow_upload', arguments: { ...args, file: output } })).isError);

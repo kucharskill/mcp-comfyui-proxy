@@ -3,7 +3,7 @@ import type { Socket } from 'node:net';
 import { createProxyServer } from 'httpxy';
 import { Cookie, CookieJar } from 'tough-cookie';
 import { describeUrl, type LogEvent } from './log.js';
-import { attachInjection, scriptPath, serveScript } from './inject.js';
+import { attachInjection, scriptPath, validationPath, serveScript } from './inject.js';
 import { BrowserBridge, bridgePath } from './browser.js';
 
 export async function createSessionProxy(target: URL, initialCookies: string[] = [], log: LogEvent = () => {}, preferredPort?: number) {
@@ -124,7 +124,7 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
     res.once('close', () => {
       if (!res.writableFinished) log('http.aborted', { ...details(req), duration_ms: Date.now() - context.started });
     });
-    if (new URL(req.url ?? '/', localUrl).pathname === scriptPath) {
+    if ([scriptPath, validationPath].includes(new URL(req.url ?? '/', localUrl).pathname)) {
       void serveScript(req, res, log);
       return;
     }

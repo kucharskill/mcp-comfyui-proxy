@@ -27,6 +27,7 @@ test('backend transfers use session auth, native collision names and type/path w
         method: 'POST', headers: { 'content-type': req.headers['content-type']! }, body: new Uint8Array(Buffer.concat(chunks)),
       }).formData();
       assert.equal(post.get('overwrite'), null); assert.equal(post.get('type'), 'input');
+      assert.equal(post.get('subfolder'), null);
       const image = post.get('image') as File, subfolder = String(post.get('subfolder') ?? '');
       const bytes = Buffer.from(await image.arrayBuffer());
       const ext = path.extname(image.name), stem = image.name.slice(0, image.name.length - ext.length);
@@ -64,6 +65,7 @@ test('backend transfers use session auth, native collision names and type/path w
     const properties = schema.properties as Record<string, { description?: string }>;
     assert.match(properties.session_id.description!, /authentication.*Not a workflow ID/);
     assert(!('overwrite' in properties)); assert(!('url' in properties));
+    if (name === 'backend_upload') assert(!('subfolder' in properties));
   }
   const call = async (name: string, args: Record<string, unknown>) => {
     const reply = await client.callTool({ name, arguments: { session_id: session.session_id, ...args } });
@@ -78,12 +80,12 @@ test('backend transfers use session auth, native collision names and type/path w
   await writeFile(file, 'different');
   const collision = await call('backend_upload', { file });
   assert.equal(collision.path, 'source (1).bin');
-  const nested = await call('backend_upload', { file, name: 'ref ą #&.bin', subfolder: 'project\\refs' });
-  assert.equal(nested.path, 'project/refs/ref ą #&.bin'); assert(!('url' in nested));
+  const named = await call('backend_upload', { file, name: 'ref ą #&.bin' });
+  assert.equal(named.path, 'ref ą #&.bin'); assert(!('url' in named));
   const target = path.join(dir, 'download.bin');
-  const downloaded = await call('backend_download', { path: nested.path, file: target });
+  const downloaded = await call('backend_download', { path: named.path, file: target });
   assert.equal(downloaded.bytes, 9); assert.equal(await readFile(target, 'utf8'), 'different');
-  assert.deepEqual(seen.at(-1), { type: 'input', filename: 'ref ą #&.bin', subfolder: 'project/refs' });
+  assert.deepEqual(seen.at(-1), { type: 'input', filename: 'ref ą #&.bin', subfolder: '' });
   for (const type of ['output', 'temp']) {
     stored.set(`${type}/movies/render #1.mp4`, bytes);
     const result = await call('backend_download', { path: 'movies/render #1.mp4', type, file: path.join(dir, type + '.mp4') });
@@ -97,6 +99,8 @@ test('backend transfers use session auth, native collision names and type/path w
     assert((await client.callTool({ name: 'backend_download', arguments: { session_id: session.session_id, ...args } })).isError);
   }
   const before = requests;
+  assert((await client.callTool({ name: 'backend_upload', arguments: { session_id: session.session_id, file, subfolder: 'project' } })).isError);
+  assert((await client.callTool({ name: 'backend_upload', arguments: { session_id: session.session_id, file, name: 'project/file.bin' } })).isError);
   for (const name of ['backend_upload', 'backend_download']) {
     assert((await client.callTool({ name, arguments: { session_id: session.session_id, file, path: 'source.bin', overwrite: true } })).isError);
   }

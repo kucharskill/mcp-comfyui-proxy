@@ -23,11 +23,11 @@ Opcjonalnie ustaw `COMFY_MCP_PORT`. Serwer i proxy nasłuchują wyłącznie na `
 | `backend_status` | opcjonalne `session_id` | Bieżące zadania backendów, także uruchomione poza MCP: wszystkie aktywne i historia z ostatnich 12 godzin. |
 | `backend_inputs_list` | `session_id` | Oryginalna lista inputów backendu, z adresem proxy i `root_only` ustalanym na podstawie zwróconych ścieżek. Bez dodatkowej rekurencji i skanowania workflow. |
 | `backend_workflow_list` | `session_id` | Rekurencyjna lista zapisanych plików Workflow JSON, ze ścieżkami, rozmiarami i datami, bez pobierania grafów. |
-| `backend_upload` | `session_id`, `file`, opcjonalnie `name`, `subfolder` | Wysyła lokalny plik do input/. Zwraca faktyczne `path`, `type` i liczbę bajtów; kolizje obsługuje backend. |
+| `backend_upload` | `session_id`, `file`, opcjonalnie `name` | Wysyła lokalny plik wyłącznie do głównego input/. Zwraca faktyczne `path`, `type` i liczbę bajtów; kolizje obsługuje backend. |
 | `backend_download` | `session_id`, `path`, `file`, opcjonalnie `type` | Pobiera input/output/temp do lokalnego pliku. Domyślnie input; bez nadpisywania istniejącego pliku. |
 | `disconnect` | `session_id` | Zamyka proxy, HTTP i WebSocket, usuwa sesję oraz cookies. Backend działa dalej. |
 | `workflow_download` | `id`, `file`, opcjonalnie `overwrite` | Aktywuje wskazaną zakładkę i pobiera bieżący Workflow JSON, również niezapisane zmiany. Z plikiem docelowym zwraca zwięzłe podsumowanie. |
-| `workflow_upload` | `id`, `file` | Aktywuje zakładkę i podmienia graf. Bez zapisu na backendzie i bez uruchamiania generowania. |
+| `workflow_upload` | `id`, `file` | Parsuje JSON, waliduje go w interfejsie, następnie aktywuje zakładkę i podmienia graf. Błędy walidacji blokują podmianę. Bez zapisu i generowania. |
 | `workflow_new` | `session_id` | Tworzy i aktywuje pusty workflow w ostatnio aktywowanej stronie danej sesji. Zwraca nowe `id`. |
 | `workflow_open` | `session_id`, `path` | Otwiera i aktywuje zapisany graf. Jeśli jest już otwarty w sesji, zwraca błąd i jego `id`, bez przełączania zakładki. |
 | `workflow_save` | `id`, opcjonalnie `name` | Aktywuje zakładkę i zapisuje graf na backendzie. `name` pozwala zapisać go pod nową nazwą lub ścieżką. |
@@ -61,7 +61,7 @@ Proxy dodaje do odpowiedzi GET 200 typu `text/html` znacznik `<script type="modu
 
 `responseInterceptor` z `http-proxy-middleware` rozpakowuje skompresowany HTML i przelicza długość odpowiedzi. Tylko wybrane odpowiedzi HTML są buforowane; pliki, filmy, API i WebSocket zachowują normalne strumieniowanie. HTML w kodowaniu innym niż UTF-8/ASCII jest pomijany. Usuwamy nieaktualne walidatory zmodyfikowanego HTML. HTML i skrypt otrzymują `Cache-Control: no-store`; nawigacje HTML nie wysyłają warunków do starego cache backendu.
 
-Źródło skryptu to `extension/bridge.js`; `npm run build` kopiuje je do `dist/extension/bridge.js`, skąd Node czyta je przy każdym żądaniu. Po edycji źródeł wykonaj build i odśwież kartę. Zmiana samego pliku JS nie wymaga restartu Node po buildzie.
+Źródła to `extension/bridge.js` oraz importowany przez niego `extension/validation.js`, serwowany pod `/_comfy_mcp/validation.js`. `npm run build` kopiuje moduły do `dist/extension/`, skąd Node czyta je przy każdym żądaniu. Po edycji źródeł wykonaj build i odśwież kartę. Zmiana samego pliku JS nie wymaga restartu Node po buildzie.
 
 CSP pozostaje bez zmian. Polityka dopuszczająca skrypty z tego samego originu pozwala na wczytanie skryptu; bardziej restrykcyjne CSP może go zablokować. Log rozróżnia `html.injected` (z informacją o obecności CSP), `inject.script_served`, `inject.skipped` oraz `inject.error`. Samo pobranie skryptu nie jest jeszcze dowodem wykonania; na tym etapie potwierdzamy je komunikatem w konsoli przeglądarki.
 
@@ -73,9 +73,19 @@ Po pierwszym połączeniu mostu u góry strony pojawia się subtelny baner `MCP 
 
 Oba narzędzia wymagają tylko krótkiego `id` ze statusu, np. `workflow_download({"id":"w3","file":"E:/graf.json"})`. Jeden licznik procesu nadaje kolejne ID: `w1`, `w2`, `w3`. MCP wyszukuje sesję i stronę w istniejącym rejestrze; wewnętrzny identyfikator zakładki nie jest zwracany agentowi. Aktualizacje nazwy, aktywności i stanu zmian zachowują ID. Zamknięcie zakładki, utrata połączenia lub sesji usuwa przypisanie. Ponowne zgłoszenie dostaje nowe ID, a licznik nie cofa się w trakcie działania procesu. Po restarcie procesu licznik zaczyna od początku, więc agent pobiera aktualne ID przez `status`. Nie ma hashy ani dodatkowego indeksu historycznych ID.
 
-Narzędzia nie wybierają innej zakładki, gdy wskazana zniknie (`WORKFLOW_NOT_FOUND` wymaga ponownego sprawdzenia statusu). Operacje na jednej stronie są kolejkowane. Najpierw aktywują wskazaną zakładkę, a następnie korzystają z `app.rootGraph.serialize()` lub `app.loadGraphData()`. Jest to zwykły ComfyUI Workflow JSON (`nodes`, `links`, grupy, pozycje, parametry, definicje subgrafów i pozostałe metadane), a nie format wykonawczy API.
+Narzędzia nie wybierają innej zakładki, gdy wskazana zniknie (`WORKFLOW_NOT_FOUND` wymaga ponownego sprawdzenia statusu). Operacje na jednej stronie są kolejkowane. Odczyt aktywuje wskazaną zakładkę i korzysta z `app.rootGraph.serialize()`. Podmiana aktywuje zakładkę dopiero po walidacji i korzysta z `app.loadGraphData()`. Jest to zwykły ComfyUI Workflow JSON (`nodes`, `links`, grupy, pozycje, parametry, definicje subgrafów i pozostałe metadane), a nie format wykonawczy API.
 
-`workflow_upload` sprawdza podstawową strukturę grafu, zachowuje tożsamość zakładki i historię cofania. Edytor oznacza różnicę względem zapisanej wersji jako niezapisaną zmianę; wczytanie identycznej zapisanej zawartości może pozostawić zakładkę czystą. Przy błędzie ładowania most próbuje przywrócić poprzedni graf, jeżeli nadal jest w tej samej zakładce. Nie ma tokenu odczytu: podmiana może nadpisać poprawki użytkownika wykonane po odczycie. Jawny zapis na backendzie wykonuje `workflow_save`. Transfer plików wejściowych i wynikowych obsługują osobne `backend_upload` i `backend_download`.
+`workflow_upload` wykonuje kolejno:
+
+1. Parsowanie lokalnego JSON i sprawdzenie podstawowej struktury. Błąd składni daje `WORKFLOW_INVALID_JSON`, bez komunikacji z edytorem.
+2. Walidację przez `validateWorkflow(json)` w mostku frontendu: natywny schemat Workflow JSON, odświeżenie katalogu przez `app.reloadNodeDefs()`, spójność połączeń i dostępność typów węzłów, następnie natywne skanery brakujących modeli i referencji na osobnej instancji grafu. Sprawdzenie nie aktywuje docelowej zakładki. Osobny UUID izoluje tymczasowy graf od magazynów działającego edytora. Subgrafy korzystają z natywnych konstruktorów; fabryki potrzebne do ich konfiguracji są przywracane synchronicznie przed dalszymi odczytami.
+3. Aktywację docelowej zakładki i podmianę wyłącznie po poprawnej walidacji.
+
+Niepoprawny kandydat zwraca błąd narzędzia `WORKFLOW_VALIDATION_FAILED` z `id` i `validation`: `valid`, `validator: "frontend"`, `error_count`, `errors`. Lista zawiera maksymalnie 50 problemów z `code`, `message` i opcjonalnymi `node_id`, `field`; licznik obejmuje wszystkie wykryte problemy. Przykładowe kody to `WORKFLOW_SCHEMA`, `INVALID_LINK`, `MISSING_NODE`, `MODEL_MISSING`, `REFERENCE_MISSING`. Graf pozostaje bez podmiany. Brak obsługiwanych funkcji frontendu (`FRONTEND_VALIDATION_UNSUPPORTED`), błąd odświeżenia katalogu (`CATALOG_REFRESH_FAILED`) lub nierozstrzygnięta dostępność zasobu również blokują podmianę. Nie traktujemy nieudanego sprawdzenia jak sukcesu.
+
+Funkcje schematu i skanerów są wyszukiwane w załadowanych modułach frontendu według nazw plików i eksportowanych funkcji, bez zaszywania hashy bundli. Zmiana tych wewnętrznych API może wymagać osobnego dostosowania integracji. To walidacja wstępna, bez CLI i uvx: wykrywa zasoby rozpoznawane przez natywne skanery, ale nie gwarantuje kompletności połączeń wymaganych do wykonania, poprawności zakresów parametrów, zgodności typów, wag ani możliwości renderowania. Walidację wykonania nadal przeprowadza backend przy `run`.
+
+Udana podmiana zwraca `validation.valid: true`, zachowuje tożsamość zakładki i historię cofania. Edytor oznacza różnicę względem zapisanej wersji jako niezapisaną zmianę; wczytanie identycznej zapisanej zawartości może pozostawić zakładkę czystą. Przy błędzie ładowania most próbuje przywrócić poprzedni graf, jeżeli nadal jest w tej samej zakładce. Nie ma tokenu odczytu: podmiana może nadpisać poprawki użytkownika wykonane po odczycie. Jawny zapis na backendzie wykonuje `workflow_save`. Transfer plików wejściowych i wynikowych obsługują osobne `backend_upload` i `backend_download`.
 
 `modified` i `temporary` opisują niezależne cechy. `modified` oznacza różnicę względem wczytanego lub zapisanego stanu; `temporary` oznacza workflow bez własnego zapisanego pliku na backendzie. Nowy, nietknięty workflow może więc mieć `modified: false` oraz `temporary: true`, a zmieniony zapisany projekt `modified: true` oraz `temporary: false`.
 
@@ -110,14 +120,14 @@ Każde zadanie zawiera `prompt_id` (backendowe ID zadania), `workflow_uuid` (bac
 ## Transfer plików
 
 ```js
-backend_upload({session_id: "...", file: "E:/referencja.png", name: "referencja.png", subfolder: "projekt"})
-// {session_id: "...", file: "E:/referencja.png", path: "projekt/referencja.png", type: "input", bytes: 12345}
+backend_upload({session_id: "...", file: "E:/referencja.png", name: "referencja.png"})
+// {session_id: "...", file: "E:/referencja.png", path: "referencja.png", type: "input", bytes: 12345}
 
-backend_download({session_id: "...", path: "projekt/referencja.png", file: "E:/pobrana.png"})
+backend_download({session_id: "...", path: "referencja.png", file: "E:/pobrana.png"})
 backend_download({session_id: "...", path: "projekt/render.mp4", type: "output", file: "E:/render.mp4"})
 ```
 
-Upload wymaga bezwzględnej lokalnej ścieżki `file`. `name` jest opcjonalną nazwą docelową, domyślnie nazwą lokalnego pliku. `subfolder` jest opcjonalny, domyślnie główny input/. Wysyłamy multipart do `/upload/image` z `type=input`, bez pola overwrite i własnych hashy. Backend tworzy podfoldery i rozstrzyga kolizje; MCP zwraca faktyczną ścieżkę z odpowiedzi backendu, nie zgaduje nazwy. Ponowny upload identycznych bajtów pod tą samą nazwą może wskazać istniejący plik, a zmienionej zawartości plik z dopiskiem `(1)` itd. Upload nie zmienia grafu: zwrócone `path` agent wpisuje do odpowiedniego węzła. Nie ma automatycznych ponowień po błędzie.
+Upload wymaga bezwzględnej lokalnej ścieżki `file`. `name` jest opcjonalną nazwą docelową, domyślnie nazwą lokalnego pliku, bez separatorów katalogów. Wysyłamy wyłącznie do głównego input/: multipart do `/upload/image` z `type=input`, bez pól subfolder, overwrite i własnych hashy. Argument `subfolder` jest odrzucany. Backend rozstrzyga kolizje; MCP zwraca faktyczną nazwę z odpowiedzi, nie zgaduje jej. Ponowny upload identycznych bajtów pod tą samą nazwą może wskazać istniejący plik, a zmienionej zawartości plik z dopiskiem `(1)` itd. Upload nie zmienia grafu: zwrócone `path` agent wpisuje do odpowiedniego węzła. Katalog jest odświeżany przed walidacją `workflow_upload`, bez rozsyłania odświeżenia do wszystkich okien po uploadzie. Nie ma automatycznych ponowień po błędzie. `backend_download` nadal pozwala pobierać pliki z istniejących podfolderów.
 
 Download wymaga `session_id`, zdalnego `path` i bezwzględnego lokalnego `file`. `type` domyślnie wynosi input, dopuszcza też output i temp. MCP samo buduje `/view` z poprawnie zakodowanymi parametrami; agent nie musi znać URL ani portu proxy. Bajty są przesyłane strumieniowo do pliku tymczasowego obok celu, następnie kopiowane bez prawa nadpisania istniejącego celu. Nie ma argumentu overwrite. Nieudane pobranie usuwa plik tymczasowy; istniejący lokalny plik pozostaje bez zmian. Rodzic katalogu docelowego musi istnieć. Wynik zawiera wyłącznie `session_id`, lokalne `file`, zdalne `path`, `type` i `bytes`. Transfery korzystają z sesji bez otwartej strony, nie aktywują workflow i nie zwracają zawartości pliku ani URL-i.
 
@@ -134,6 +144,8 @@ Download wymaga `session_id`, zdalnego `path` i bezwzględnego lokalnego `file`.
 - `src/ports.ts`: zapamiętywanie pierwszego portu proxy dla backendu.
 - `src/backend.ts`: odczyt metadanych kolejki, historii z 12 godzin, listy inputów i zapisanych workflow.
 - `src/files.ts`: upload i strumieniowy download plików przez proxy sesji.
+- `extension/bridge.js`: operacje edytora i komunikacja WebSocket.
+- `extension/validation.js`: walidacja kandydata przez natywne funkcje frontendu, przed podmianą.
 
 Logi powstają w katalogu tymczasowym systemu: na Windows `%TEMP%\comfyui-mcp\<session_id>.jsonl`. `status` czeka na zapis oczekujących wpisów i zwraca ścieżkę w `reverse_proxy_log_path`, bez wczytywania treści do kontekstu agenta. `connect` wywołuje wewnętrznie tę samą metodę `status(id)`, dlatego zwraca identyczny zestaw pól. Pliki pozostają po rozłączeniu i restarcie i można je dalej czytać po wcześniej zwróconej ścieżce. Nie przechowujemy historii sesji w pamięci. Są materiałem tymczasowym i można je usuwać po zakończeniu diagnostyki.
 

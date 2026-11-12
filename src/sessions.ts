@@ -131,10 +131,10 @@ export class Sessions {
     session.log.write('backend.inputs_list', { count: data.files.length });
     return { session_id: sessionId, proxy_url: session.proxy.url, ...data };
   }
-  async backendUpload(sessionId: string, file: string, name?: string, subfolder?: string) {
+  async backendUpload(sessionId: string, file: string, name?: string) {
     const session = this.sessions.get(sessionId);
     if (!session) throw new Error('SESSION_NOT_FOUND');
-    const data = await backendUpload(session.proxy.url, file, name, subfolder);
+    const data = await backendUpload(session.proxy.url, file, name);
     session.log.write('backend.upload', { path: data.path, bytes: data.bytes });
     return { session_id: sessionId, ...data };
   }
