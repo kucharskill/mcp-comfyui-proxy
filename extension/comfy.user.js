@@ -33,6 +33,23 @@
   const diagnostics = { connected: false, protocol: 1, script_version: '__COMFY_MCP_VERSION__', last_error: null };
   window.__comfyMcpBridge = {
     status: () => ({ ...diagnostics, tabs: [...tabs.keys()] }),
+    async probeCookies({ https = false } = {}) {
+      if (typeof gmEval !== 'function') throw Error('Reload ComfyUI with userscript 1.1.0 to enable the GM proxy.');
+      const cookieUrl = new URL(location.href);
+      if (https) cookieUrl.protocol = 'https:';
+      return gmEval(`
+        if (!GM_proxy.cookie?.list) return { available: false };
+        return new Promise((resolve, reject) => {
+          GM_proxy.cookie.list({ url: ${JSON.stringify(cookieUrl.href)} }, (cookies, error) => {
+            if (error) return reject(new Error(error));
+            resolve({ available: true, cookies: cookies.map(c => ({
+              name: c.name, httpOnly: !!c.httpOnly, secure: !!c.secure,
+              value_present: typeof c.value === 'string' && c.value.length > 0
+            })) });
+          });
+        });
+      `);
+    },
     dispose() {
       stopped = true; clearTimeout(reconnectTimer); unsubscribe?.(); unwatchActions?.();
       api?.removeEventListener('graphChanged', scheduleSync);

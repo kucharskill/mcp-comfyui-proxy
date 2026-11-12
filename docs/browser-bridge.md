@@ -75,3 +75,17 @@ Realny loader w Tampermonkey potwierdzono przed dodaniem obsługi zakładek. Pod
 Materiały robocze i wyniki testów są w `tmp/browser-recon/`, m.in. `bridge-live-basic.json`, `two-page-test.json`, `race-results.json`, `user-edit-rejected.json`, `rollback-test.json`, `reconnect-test.json` i `reload-test.json`. Kopia niezapisanej pracy sprzed testu znajduje się w `before-bridge-backup.json`. Katalog tmp jest celowo ignorowany w Git.
 
 Ograniczenia tej wersji: brak Save As, brak przekazywania cookies/autoryzacji, niepełna lista assetów przy wyłączonym Assets API, zgodność potwierdzona tylko dla podanych wersji, natywne hooki rozszerzeń mogą wykonywać własne operacje. Własne wersjonowanie grafów i skille nie należą do tego etapu.
+
+## Test proxy GM, 2026-11-12
+
+W rzeczywistym profilu Thorium z userscriptem 1.1.0 potwierdzono działanie kanału dynamiczny JS -> postMessage -> userscript -> GM_proxy. Dynamiczny JS udostępnia diagnostyczne `window.__comfyMcpBridge.probeCookies()`, które zwraca wyłącznie nazwy, flagi HttpOnly/Secure i informację o obecności wartości, bez samych wartości. Opcja `{https: true}` odpytuje cookies dla tego samego hosta z protokołem HTTPS, bez wykonywania requestu HTTPS.
+
+| Przypadek | Wynik w sprawdzonej instalacji |
+|---|---|
+| Dostępność GM_cookie i GM_xmlhttpRequest | Tak |
+| Odczyt zwykłego cookie przez JS/proxy | Tak |
+| Testowe cookie Secure bez HttpOnly, filtrowanie po URL HTTPS | Tak, potwierdzono obecność wartości |
+| Testowe cookie HttpOnly, jego istnienie potwierdzone przez Playwright | Nie zostało zwrócone przez GM_cookie.list |
+| Widoczność testowego HttpOnly w document.cookie | Nie |
+
+Oba cookies testowe miały losowe nazwy i znaną niesesyjną wartość; po teście zostały usunięte. Nie zmieniano ustawień Tampermonkey ani rzeczywistych cookies autoryzacyjnych. Wynik nie rozstrzyga, czy ograniczenie HttpOnly wynika z wersji czy konfiguracji rozszerzenia. Most działa, ale odczyt HttpOnly w aktualnej konfiguracji nie został uzyskany. Nie wdrożono automatycznego przekazywania cookies do Node.
