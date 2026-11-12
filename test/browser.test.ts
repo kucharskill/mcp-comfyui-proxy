@@ -43,8 +43,22 @@ test('workflow tools route across pages and sessions; JSON/file round trip prese
   const a = await sessions.connect(target) as { session_id: string; proxy_url: string };
   const b = await sessions.connect(target + '/second/') as { session_id: string; proxy_url: string };
   const pageA = await browser(a.proxy_url.slice(0, -1)), pageB = await browser(a.proxy_url.slice(0, -1));
-  sockets.push(pageA, pageB);
+  const otherPage = await browser(b.proxy_url.slice(0, -1));
+  sockets.push(pageA, pageB, otherPage);
   await publish(pageA, [tab('a')]); await publish(pageB, [tab('b')]);
+  await publish(otherPage, [tab('a')]);
+  const getId = async (sessionId: string, name: string) => {
+    const status = await sessions.status(sessionId) as { workflow_tabs: { workflow_id: string; name: string }[] };
+    return status.workflow_tabs.find(t => t.name === name)!.workflow_id;
+  };
+  const workflowId = await getId(a.session_id, 'a'), otherId = await getId(b.session_id, 'a');
+  assert.match(workflowId, /^w\d+$/); assert.notEqual(workflowId, otherId);
+  await publish(pageA, [tab('a')]); assert.equal(await getId(a.session_id, 'a'), workflowId);
+  otherPage.on('message', raw => {
+    const message = JSON.parse(raw.toString());
+    if (message.type === 'request') otherPage.send(JSON.stringify({ type: 'result', request_id: message.request_id,
+      ok: true, result: { workflow_tab_id: 'a', workflow: graph, modified: false, temporary: true } }));
+  });
   let state = structuredClone(graph);
   pageA.on('message', raw => {
     const message = JSON.parse(raw.toString());
@@ -56,7 +70,12 @@ test('workflow tools route across pages and sessions; JSON/file round trip prese
     } }));
   });
   await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
-  const args = { session_id: a.session_id, workflow_tab_id: 'a' };
+  const tools = (await client.listTools()).tools;
+  for (const tool of tools.filter(t => t.name.startsWith('workflow_'))) {
+    assert.deepEqual(tool.inputSchema.required, ['workflow_id']);
+    assert(!('session_id' in tool.inputSchema.properties!) && !('workflow_tab_id' in tool.inputSchema.properties!));
+  }
+  const args = { workflow_id: workflowId };
   const output = join(dir, 'workflow.json');
   const first = await client.callTool({ name: 'workflow_read', arguments: { ...args, file: output } });
   assert(!first.isError); assert.deepEqual(JSON.parse(await readFile(output, 'utf8')), graph);
@@ -68,12 +87,20 @@ test('workflow tools route across pages and sessions; JSON/file round trip prese
   assert.deepEqual(state, changed);
   const read = await client.callTool({ name: 'workflow_read', arguments: args });
   assert(!read.isError); assert.match(JSON.stringify(read), /Changed/);
+  assert(!JSON.stringify(read).includes('workflow_tab_id'));
+  const other = await client.callTool({ name: 'workflow_read', arguments: { workflow_id: otherId } });
+  assert(!other.isError); assert(!JSON.stringify(other).includes('Changed'));
   assert(!(await client.callTool({ name: 'workflow_replace', arguments: { ...args, file: output } })).isError);
   assert.deepEqual(state, graph);
-  await assert.rejects(sessions.workflowRequest(b.session_id, 'a', 'read'), /TAB_NOT_FOUND/);
-  await assert.rejects(sessions.workflowRequest('unknown', 'a', 'read'), /SESSION_NOT_FOUND/);
+  await assert.rejects(sessions.workflowRequest('unknown', 'read'), /WORKFLOW_NOT_FOUND/);
   await publish(pageA, []);
-  await assert.rejects(sessions.workflowRequest(a.session_id, 'a', 'read'), /TAB_NOT_FOUND/);
+  await assert.rejects(sessions.workflowRequest(workflowId, 'read'), /WORKFLOW_NOT_FOUND/);
+  await publish(pageA, [tab('a')]);
+  const reopenedId = await getId(a.session_id, 'a');
+  assert.notEqual(reopenedId, workflowId);
+  await sessions.disconnect(a.session_id);
+  await assert.rejects(sessions.workflowRequest(reopenedId, 'read'), /WORKFLOW_NOT_FOUND/);
+  assert(!(await client.callTool({ name: 'workflow_read', arguments: { workflow_id: otherId } })).isError);
   assert((await client.callTool({ name: 'workflow_replace', arguments: { ...args, workflow: { '1': { class_type: 'TestNode' } } } })).isError);
 });
 
@@ -85,18 +112,21 @@ test('bridge ignores another page response and cancels requests on tab close/dis
   const a = await browser(url), b = await browser(url);
   t.after(async () => { a.terminate(); b.terminate(); bridge.close(); await stop(server); });
   await publish(a, [tab('a')]); await publish(b, [tab('b')]);
+  const idA = bridge.status().workflow_tabs.find(t => t.name === 'a')!.workflow_id;
+  const idB = bridge.status().workflow_tabs.find(t => t.name === 'b')!.workflow_id;
   const requested = once(a, 'message');
-  const read = bridge.request('a', 'read');
+  const read = bridge.request(idA, 'read');
   const request = JSON.parse(String((await requested)[0]));
   b.send(JSON.stringify({ type: 'result', request_id: request.request_id, ok: true, result: { workflow_tab_id: 'a', stolen: true } }));
   await publish(b, [tab('b')]);
   a.send(JSON.stringify({ type: 'result', request_id: request.request_id, ok: true, result: { workflow_tab_id: 'a', correct: true } }));
-  assert.deepEqual(await read, { workflow_tab_id: 'a', correct: true });
-  const closing = assert.rejects(bridge.request('a', 'read'), /TAB_CLOSED/);
+  assert.deepEqual(await read, { workflow_id: idA, correct: true });
+  const closing = assert.rejects(bridge.request(idA, 'read'), /TAB_CLOSED/);
   await publish(a, []); await closing;
-  const disconnected = assert.rejects(bridge.request('b', 'read'), /BROWSER_DISCONNECTED/);
+  const disconnected = assert.rejects(bridge.request(idB, 'read'), /BROWSER_DISCONNECTED/);
   b.close(); await once(b, 'close'); await disconnected;
   await publish(a, [tab('a')]);
-  await assert.rejects(bridge.request('a', 'replace', graph), /BROWSER_TIMEOUT_OUTCOME_UNKNOWN/);
+  const reopenedId = bridge.status().workflow_tabs.find(t => t.name === 'a')!.workflow_id;
+  await assert.rejects(bridge.request(reopenedId, 'replace', graph), /BROWSER_TIMEOUT_OUTCOME_UNKNOWN/);
   assert.equal(bridge.status().browser_connections, 1);
 });
