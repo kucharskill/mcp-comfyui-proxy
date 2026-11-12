@@ -72,7 +72,7 @@ export class BrowserBridge {
   hasWorkflow(id: string) {
     return [...this.connections].some(([socket, c]) => socket.readyState === WebSocket.OPEN && c.tabs.some(t => t.id === id));
   }
-  request(workflowId: string, method: 'read' | 'replace', workflow?: unknown) {
+  request(workflowId: string, method: 'read' | 'replace' | 'run', workflow?: unknown) {
     const found = [...this.connections].find(([socket, c]) => socket.readyState === WebSocket.OPEN && c.tabs.some(t => t.id === workflowId));
     if (!found) return Promise.reject(new Error('WORKFLOW_NOT_FOUND'));
     const [socket, connection] = found;
@@ -86,7 +86,7 @@ export class BrowserBridge {
       }, this.timeout);
       connection.pending.set(id, { tab, timer, resolve: value => {
         const { workflow_tab_id: _internal, ...result } = value as Record<string, unknown>;
-        this.log('workflow.completed', { request_id: id, method }); resolve({ ...result, id: workflowId }); },
+        this.log(result.accepted === false ? 'workflow.rejected' : 'workflow.completed', { request_id: id, method }); resolve({ ...result, id: workflowId }); },
         reject: error => { this.log('workflow.failed', { request_id: id, method, code: error.message }); reject(error); } });
       socket.send(JSON.stringify({ type: 'request', request_id: id, workflow_tab_id: tab, method, workflow }));
     });

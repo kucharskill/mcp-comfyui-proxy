@@ -5,6 +5,12 @@ import { constants } from 'node:fs';
 
 export const workflowSchema = z.object({ nodes: z.array(z.object({ id: z.union([z.string(), z.number()]), type: z.string() }).loose()), links: z.array(z.unknown()) }).loose();
 export const workflowResultSchema = z.object({ id: z.string(), modified: z.boolean(), temporary: z.boolean(), workflow: workflowSchema }).loose();
+const issueSchema = z.object({ type: z.string(), message: z.string(), details: z.string().optional() });
+export const runResultSchema = z.discriminatedUnion('accepted', [
+  z.object({ id: z.string(), accepted: z.literal(true), prompt_id: z.string().min(1) }),
+  z.object({ id: z.string(), accepted: z.literal(false), http_status: z.number().nullable(), error: issueSchema,
+    node_errors: z.record(z.string(), z.object({ class_type: z.string().optional(), errors: z.array(issueSchema) })) }),
+]);
 export function summary(result: z.infer<typeof workflowResultSchema>) {
   const { workflow, ...rest } = result;
   return { ...rest, format: 'comfyui-workflow', nodes: workflow.nodes.length, links: workflow.links.length };

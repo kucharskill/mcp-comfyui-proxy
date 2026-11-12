@@ -63,9 +63,19 @@ test('file-only workflow tools route across pages and sessions and preserve work
       ok: true, result: { workflow_tab_id: 'a', workflow: graph, modified: false, temporary: true } }));
   });
   let state = structuredClone(graph);
+  let runCount = 0, rejectRun = false;
   pageA.on('message', raw => {
     const message = JSON.parse(raw.toString());
     if (message.type !== 'request') return;
+    if (message.method === 'run') {
+      runCount++;
+      pageA.send(JSON.stringify({ type: 'result', request_id: message.request_id, ok: true, result: {
+        workflow_tab_id: 'a', ...(rejectRun ? { accepted: false, http_status: 400,
+          error: { type: 'prompt_outputs_failed_validation', message: 'Prompt outputs failed validation' },
+          node_errors: { '1': { class_type: 'TestNode', errors: [{ type: 'value_not_in_list', message: 'Model missing', details: 'missing.safetensors', extra_info: { secret: 'input-secret' } }] } },
+        } : { accepted: true, prompt_id: `queued-${runCount}` }),
+      } })); return;
+    }
     if (message.method === 'replace') state = message.workflow;
     pageA.send(JSON.stringify({ type: 'result', request_id: message.request_id, ok: true, result: {
       workflow_tab_id: 'a', workflow: state, modified: message.method === 'replace', temporary: true,
@@ -80,6 +90,20 @@ test('file-only workflow tools route across pages and sessions and preserve work
     assert(!('workflow' in tool.inputSchema.properties!));
   }
   const args = { id: workflowId };
+  assert.deepEqual(tools.find(tool => tool.name === 'run')!.inputSchema.required, ['id']);
+  const accepted = await client.callTool({ name: 'run', arguments: args });
+  assert(!accepted.isError);
+  assert.deepEqual(JSON.parse((accepted.content as { text: string }[])[0].text), { id: workflowId, accepted: true, prompt_id: 'queued-1' });
+  assert.equal(runCount, 1); assert.deepEqual(state, graph);
+  rejectRun = true;
+  const rejected = await client.callTool({ name: 'run', arguments: args });
+  assert.equal(rejected.isError, true);
+  const rejection = JSON.parse((rejected.content as { text: string }[])[0].text);
+  assert.equal(rejection.accepted, false); assert.equal(rejection.http_status, 400);
+  assert.equal(rejection.node_errors['1'].errors[0].details, 'missing.safetensors');
+  assert(!JSON.stringify(rejected).includes('input-secret'));
+  assert.equal(runCount, 2);
+  assert((await client.callTool({ name: 'run', arguments: { id: 'unknown' } })).isError);
   const output = join(dir, 'workflow.json');
   const first = await client.callTool({ name: 'workflow_read', arguments: { ...args, file: output } });
   assert(!first.isError); assert.deepEqual(JSON.parse(await readFile(output, 'utf8')), graph);

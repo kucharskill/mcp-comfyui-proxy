@@ -24,6 +24,7 @@ Opcjonalnie ustaw `COMFY_MCP_PORT`. Serwer i proxy nasłuchują wyłącznie na `
 | `disconnect` | `session_id` | Zamyka proxy, HTTP i WebSocket, usuwa sesję oraz cookies. Backend działa dalej. |
 | `workflow_read` | `id`, `file`, opcjonalnie `overwrite` | Aktywuje wskazaną zakładkę i pobiera bieżący Workflow JSON, również niezapisane zmiany. Z plikiem docelowym zwraca zwięzłe podsumowanie. |
 | `workflow_replace` | `id`, `file` | Aktywuje zakładkę i podmienia graf. Bez zapisu na backendzie i bez uruchamiania generowania. |
+| `run` | `id` | Aktywuje zakładkę i zleca jedno wykonanie bieżącego grafu. Zwraca potwierdzenie i `prompt_id` lub błędy walidacji, bez czekania na renderowanie. |
 
 Przykład: `connect({"url":"http://127.0.0.1:8189/"})`.
 
@@ -70,6 +71,10 @@ Narzędzia nie wybierają innej zakładki, gdy wskazana zniknie (`WORKFLOW_NOT_F
 `modified` i `temporary` opisują niezależne cechy. `modified` oznacza różnicę względem wczytanego lub zapisanego stanu; `temporary` oznacza workflow bez własnego zapisanego pliku na backendzie. Nowy, nietknięty workflow może więc mieć `modified: false` oraz `temporary: true`, a zmieniony zapisany projekt `modified: true` oraz `temporary: false`.
 
 Wymagane `file` oznacza bezwzględną lokalną ścieżkę. Odczyt z eksportem zapisuje plik i zwraca tylko ID, stan oraz liczbę klocków i połączeń. Domyślnie nie nadpisuje istniejącego pliku (`overwrite: true` zezwala na nadpisanie). Podmiana z pliku zwraca podsumowanie zamiast całego grafu. Oba narzędzia obsługują wyłącznie lokalne pliki; argument z grafem JSON i odczyt bez pliku nie są obsługiwane. Brak strony, zamknięta zakładka, zajęty edytor i rozłączenie kończą się błędem. Timeout nie potwierdza wyniku podmiany: trzeba ponownie odczytać stan, zamiast automatycznie ponawiać operację.
+
+`run({"id":"w1"})` używa tego samego mostu i kolejki poleceń na stronie. Aktywuje wskazany workflow, buduje format wykonawczy przez `app.graphToPrompt()` i wywołuje klienta API edytora `api.queuePrompt(0, prompt)` dokładnie raz. Wykorzystuje bieżące parametry grafu, bez automatycznej kolejki i bez batchowania. Nie zapisuje workflow. Przed wysłaniem ponownie sprawdza, czy wskazana zakładka nadal jest aktywna.
+
+Potwierdzenie ma postać `{"id":"w1","accepted":true,"prompt_id":"..."}`. `accepted` oznacza przyjęcie zlecenia przez backend, nie zakończenie renderowania. Odrzucenie ma `accepted: false`, `http_status`, zwięzły `error` i `node_errors` (typ, komunikat i szczegóły, bez pełnych konfiguracji wejść i tracebacku); MCP oznacza tę odpowiedź jako błąd narzędzia. Błąd budowania promptu następuje przed wysłaniem i również daje `accepted: false`. Utrata odpowiedzi po wysłaniu daje `RUN_OUTCOME_UNKNOWN`; timeout i rozłączenie także nie potwierdzają wyniku. Nie ponawiamy automatycznie. Aktualny stan, błąd wykonania i pliki wynikowe odczytuje się przez `backend_status`, porównując `prompt_id`.
 
 ## Stan backendu
 

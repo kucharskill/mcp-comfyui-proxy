@@ -4,12 +4,16 @@ import { NodeStreamableHTTPServerTransport, localhostHostValidation, localhostOr
 import * as z from 'zod/v4';
 import { Sessions } from './sessions.js';
 import path from 'node:path';
-import { workflowResultSchema, summary, readWorkflow, writeWorkflow } from './workflow.js';
+import { workflowResultSchema, runResultSchema, summary, readWorkflow, writeWorkflow } from './workflow.js';
 
 export function createMcp(sessions: Sessions) {
   const mcp = new McpServer({ name: 'comfyui-proxy', version: '0.2.0' });
   const result = async (action: () => unknown) => {
-    try { return { content: [{ type: 'text' as const, text: JSON.stringify(await action()) }] }; }
+    try {
+      const data = await action();
+      return { ...(data && typeof data === 'object' && 'accepted' in data && data.accepted === false ? { isError: true } : {}),
+        content: [{ type: 'text' as const, text: JSON.stringify(data) }] };
+    }
     catch (error) { return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : 'REQUEST_FAILED' }] }; }
   };
   mcp.registerTool('connect', { description: 'Probe an HTTP(S) backend, create an isolated local proxy and open the default browser. Replaces an existing session for the same URL.', inputSchema: z.object({ url: z.string().url() }) }, ({ url }) => result(() => sessions.connect(url)));
@@ -17,6 +21,8 @@ export function createMcp(sessions: Sessions) {
   mcp.registerTool('backend_status', { description: 'Read backend jobs on demand, including runs outside MCP and closed workflows. Returns every active job regardless of age and jobs finished in the last 12 hours, with output filenames and download/view URLs through this proxy. Native job states and workflow UUIDs, no full graphs or file contents. Does not activate editor tabs. Omit session_id for all connected backends.', inputSchema: z.strictObject({ session_id: z.string().optional() }) }, ({ session_id }) => result(() => sessions.backendStatus(session_id)));
   mcp.registerTool('disconnect', { description: 'Close a local proxy and forget its session, without stopping the backend.', inputSchema: z.object({ session_id: z.string().min(1) }) }, ({ session_id }) => result(() => sessions.disconnect(session_id)));
   const target = { id: z.string().min(1).describe('Short ID (e.g. w3) from status.workflow_tabs. Use the returned ID; if unavailable, call status again. Session routing is automatic.') };
+  mcp.registerTool('run', { description: 'Activate the exact workflow tab and submit its current graph once through the frontend API. Does not save or wait for rendering. Returns accepted and prompt_id, or validation errors. Check backend_status for execution and outputs. After a timeout or disconnect the outcome may be unknown; check backend_status before retrying.', inputSchema: z.strictObject(target) }, args => result(async () =>
+    runResultSchema.parse(await sessions.workflowRequest(args.id, 'run'))));
   const file = z.string().refine(value => path.isAbsolute(value), 'Use an absolute local file path');
   mcp.registerTool('workflow_read', { description: 'Activate the exact tab and write its current standard ComfyUI Workflow JSON, including unsaved edits, to an absolute local file. Returns a compact summary. Does not save to backend or generate.', inputSchema: z.strictObject({ ...target, file, overwrite: z.boolean().default(false) }) }, args => result(async () => {
     const data = workflowResultSchema.parse(await sessions.workflowRequest(args.id, 'read'));

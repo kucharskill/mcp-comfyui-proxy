@@ -160,7 +160,7 @@ test('MCP HTTP exposes connect, status, disconnect with shared status including 
   t.after(async () => { await client.close(); await other.close(); await app.close(); await stop(upstream); });
   await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
   await other.connect(new StreamableHTTPClientTransport(new URL(app.url)));
-  assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(), ['backend_status', 'connect', 'disconnect', 'status', 'workflow_read', 'workflow_replace']);
+  assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(), ['backend_status', 'connect', 'disconnect', 'run', 'status', 'workflow_read', 'workflow_replace']);
   const connected = await client.callTool({ name: 'connect', arguments: { url } });
   assert(!connected.isError);
   const status = await other.callTool({ name: 'status', arguments: {} });

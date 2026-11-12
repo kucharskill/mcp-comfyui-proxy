@@ -123,10 +123,11 @@ console.log('[ComfyUI MCP] Injected script loaded');
     }
   }
   async function operate(message) {
-    if (!['read', 'replace'].includes(message.method)) fail('UNKNOWN_METHOD');
+    if (!['read', 'replace', 'run'].includes(message.method)) fail('UNKNOWN_METHOD');
     if (message.method === 'replace') validateGraph(message.workflow);
     const wf = await activate(message.workflow_tab_id);
     if (message.method === 'read') return snapshot(message.workflow_tab_id, wf);
+    if (message.method === 'run') return run(message.workflow_tab_id, wf);
     const before = clone(app.rootGraph.serialize()), tracker = wf.changeTracker;
     const baseline = clone(tracker.initialState), oldUndo = [...tracker.undoQueue], oldRedo = [...tracker.redoQueue], oldDirty = wf.isModified;
     try {
@@ -146,6 +147,31 @@ console.log('[ComfyUI MCP] Injected script loaded');
         current.undoQueue = oldUndo; current.redoQueue = oldRedo; wf.isModified = oldDirty;
       }
       throw error;
+    }
+  }
+  function rejected(id, response, status = null) {
+    const issue = value => ({ type: String(value?.type ?? 'SUBMISSION_REJECTED'),
+      message: String(value?.message ?? value ?? 'Submission rejected').slice(0, 1000),
+      ...(typeof value?.details === 'string' ? { details: value.details.slice(0, 1000) } : {}) });
+    return { workflow_tab_id: id, accepted: false, http_status: status, error: issue(response?.error),
+      node_errors: Object.fromEntries(Object.entries(response?.node_errors ?? {}).map(([node, data]) => [node, {
+        class_type: data.class_type, errors: (Array.isArray(data.errors) ? data.errors : []).map(issue),
+      }])) };
+  }
+  async function run(id, wf) {
+    if (typeof app.graphToPrompt !== 'function' || typeof api.queuePrompt !== 'function') fail('RUN_UNSUPPORTED');
+    let prompt;
+    try { prompt = await app.graphToPrompt(app.rootGraph); }
+    catch (error) { return rejected(id, { error: { type: 'PROMPT_BUILD_FAILED', message: error.message } }); }
+    ready(wf);
+    try {
+      const reply = await api.queuePrompt(0, prompt);
+      sync();
+      return typeof reply.prompt_id === 'string' && reply.prompt_id ?
+        { workflow_tab_id: id, accepted: true, prompt_id: reply.prompt_id } : rejected(id, reply);
+    } catch (error) {
+      if (!error.response) fail('RUN_OUTCOME_UNKNOWN');
+      return rejected(id, error.response, error.status ?? null);
     }
   }
   function connect() {
