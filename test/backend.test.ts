@@ -76,13 +76,10 @@ test('backend_status reads external jobs without a frontend and reuses proxy coo
   const files = data.recent[0].outputs;
   assert.equal(files.length, 2);
   assert.deepEqual(files.map((file: { filename: string }) => file.filename), ['image ą.png', 'render #1.mp4']);
-  const imageUrl = new URL(files[0].url);
-  assert.equal(imageUrl.origin, new URL(session.proxy_url).origin);
-  assert.equal(imageUrl.pathname, '/view');
-  assert.equal(imageUrl.searchParams.get('filename'), 'image ą.png');
-  assert.equal(imageUrl.searchParams.get('subfolder'), 'folder & one');
-  assert.equal(imageUrl.searchParams.get('type'), 'output');
-  assert.equal(await (await fetch(files[0].url)).text(), 'file-bytes');
+  assert.equal(files[0].path, 'folder & one/image ą.png');
+  assert.equal(files[0].type, 'output');
+  assert.equal(files[1].path, 'movies/render #1.mp4');
+  assert(files.every((file: object) => !('url' in file)));
   assert.equal(data.recent[1].error.exception_message, 'model missing');
   assert.equal(data.recent[1].outputs_error, 'BACKEND_HTTP_404');
   assert.equal(data.undated_history_count, 1);

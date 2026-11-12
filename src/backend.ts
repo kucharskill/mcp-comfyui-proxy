@@ -11,9 +11,9 @@ const jobsSchema = z.object({ jobs: z.array(jobSchema) });
 type Job = z.infer<typeof jobSchema>;
 const fileSchema = z.object({ filename: z.string().min(1), subfolder: z.string().default(''), type: z.enum(['input', 'output', 'temp']).default('output') });
 
-async function readJson(url: URL, invalidResponse = 'BACKEND_INVALID_JOBS_RESPONSE') {
+export async function readJson(url: URL, invalidResponse = 'BACKEND_INVALID_JOBS_RESPONSE', options: RequestInit = {}) {
   let response: Response;
-  try { response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(30_000) }); }
+  try { response = await fetch(url, { ...options, redirect: 'manual', signal: options.signal ?? AbortSignal.timeout(30_000) }); }
   catch { throw new Error('BACKEND_UNREACHABLE'); }
   if (!response.ok) { await response.body?.cancel(); throw new Error(`BACKEND_HTTP_${response.status}`); }
   try { return await response.json() as unknown; }
@@ -43,7 +43,7 @@ async function outputs(proxyUrl: string, job: Job) {
     const detail = z.object({ outputs: z.record(z.string(), z.unknown()) }).safeParse(
       await readJson(new URL(`api/jobs/${encodeURIComponent(job.id)}`, proxyUrl)));
     if (!detail.success) throw new Error('BACKEND_INVALID_JOB_OUTPUTS');
-    const files: (z.infer<typeof fileSchema> & { url: string })[] = [];
+    const files: (z.infer<typeof fileSchema> & { path: string })[] = [];
     for (const node of Object.values(detail.data.outputs)) {
       if (!node || typeof node !== 'object' || Array.isArray(node)) continue;
       for (const items of Object.values(node)) {
@@ -51,9 +51,7 @@ async function outputs(proxyUrl: string, job: Job) {
         for (const item of items) {
           const file = fileSchema.safeParse(item);
           if (!file.success) continue;
-          const url = new URL('view', proxyUrl);
-          url.search = new URLSearchParams(file.data).toString();
-          files.push({ ...file.data, url: url.href });
+          files.push({ ...file.data, path: [file.data.subfolder, file.data.filename].filter(Boolean).join('/') });
         }
       }
     }

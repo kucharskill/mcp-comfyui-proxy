@@ -6,6 +6,7 @@ import { createSessionProxy } from './proxy.js';
 import { createSessionLog, describeUrl } from './log.js';
 import { PortPreferences, portPreferencesFile } from './ports.js';
 import { backendStatus, backendInputsList } from './backend.js';
+import { backendUpload, backendDownload, type BackendFileType } from './files.js';
 
 export function normalizeUrl(input: string) {
   const url = new URL(input);
@@ -104,6 +105,20 @@ export class Sessions {
     const data = await backendInputsList(session.proxy.url);
     session.log.write('backend.inputs_list', { count: data.files.length });
     return { session_id: sessionId, proxy_url: session.proxy.url, ...data };
+  }
+  async backendUpload(sessionId: string, file: string, name?: string, subfolder?: string) {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new Error('SESSION_NOT_FOUND');
+    const data = await backendUpload(session.proxy.url, file, name, subfolder);
+    session.log.write('backend.upload', { path: data.path, bytes: data.bytes });
+    return { session_id: sessionId, ...data };
+  }
+  async backendDownload(sessionId: string, remotePath: string, file: string, type: BackendFileType = 'input') {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new Error('SESSION_NOT_FOUND');
+    const data = await backendDownload(session.proxy.url, remotePath, file, type);
+    session.log.write('backend.download', { path: data.path, type, bytes: data.bytes });
+    return { session_id: sessionId, ...data };
   }
   async backendStatus(sessionId?: string) {
     if (sessionId && !this.sessions.has(sessionId)) throw new Error('SESSION_NOT_FOUND');

@@ -22,12 +22,16 @@ Opcjonalnie ustaw `COMFY_MCP_PORT`. Serwer i proxy nasłuchują wyłącznie na `
 | `status` | opcjonalne `session_id` | Informacje o jednej sesji lub lista wszystkich, ze ścieżką `reverse_proxy_log_path`. Bez wartości cookies i poświadczeń. |
 | `backend_status` | opcjonalne `session_id` | Bieżące zadania backendów, także uruchomione poza MCP: wszystkie aktywne i historia z ostatnich 12 godzin. |
 | `backend_inputs_list` | `session_id` | Oryginalna lista inputów backendu, z adresem proxy i `root_only` ustalanym na podstawie zwróconych ścieżek. Bez dodatkowej rekurencji i skanowania workflow. |
+| `backend_upload` | `session_id`, `file`, opcjonalnie `name`, `subfolder` | Wysyła lokalny plik do input/. Zwraca faktyczne `path`, `type` i liczbę bajtów; kolizje obsługuje backend. |
+| `backend_download` | `session_id`, `path`, `file`, opcjonalnie `type` | Pobiera input/output/temp do lokalnego pliku. Domyślnie input; bez nadpisywania istniejącego pliku. |
 | `disconnect` | `session_id` | Zamyka proxy, HTTP i WebSocket, usuwa sesję oraz cookies. Backend działa dalej. |
 | `workflow_download` | `id`, `file`, opcjonalnie `overwrite` | Aktywuje wskazaną zakładkę i pobiera bieżący Workflow JSON, również niezapisane zmiany. Z plikiem docelowym zwraca zwięzłe podsumowanie. |
 | `workflow_upload` | `id`, `file` | Aktywuje zakładkę i podmienia graf. Bez zapisu na backendzie i bez uruchamiania generowania. |
 | `run` | `id` | Aktywuje zakładkę i zleca jedno wykonanie bieżącego grafu. Zwraca potwierdzenie i `prompt_id` lub błędy walidacji, bez czekania na renderowanie. |
 
 Przykład: `connect({"url":"http://127.0.0.1:8189/"})`.
+
+`session_id` identyfikuje połączenie z backendem zwrócone przez `connect`: wybiera serwer oraz jego zapamiętaną autoryzację (cookies/Authorization). Nie jest identyfikatorem workflow. Narzędzia operujące na otwartej zakładce używają zamiast tego krótkiego `id` ze statusu.
 
 Każda odpowiedź HTTP, także 401, 403 i przekierowanie do logowania, potwierdza osiągalność. Sprawdzenie nie śledzi przekierowań i nie próbuje rozpoznawać ComfyUI. Błąd sieci, TLS lub timeout zwraca `BACKEND_UNREACHABLE`, bez tworzenia proxy.
 
@@ -43,7 +47,7 @@ Każda sesja ma własny pamięciowy `tough-cookie` CookieJar. Zdarzenia odpowied
 
 Cookies upstreamu nie są zapisywane w przeglądarce. Obce cookies localhost nie są przekazywane do backendu. Dzięki temu różne porty localhost nie mieszają sesji. Ostatni nagłówek `Authorization` otrzymany od przeglądarki jest zapamiętywany w pamięci danej sesji. Kolejne żądania HTTP, handshake WebSocket oraz wewnętrzne `requestHeaders(url)` korzystają z niego automatycznie. Nowy nagłówek zastępuje poprzedni. `disconnect`, zastąpienie sesji i restart procesu usuwają poświadczenia. Status zwraca wyłącznie `authorization_present`, bez wartości nagłówka.
 
-Basic Auth: odpowiedź `401` i `WWW-Authenticate` przechodzą do przeglądarki, która może wyświetlić standardowe okno logowania. Po pierwszym żądaniu z `Authorization: Basic ...` proxy zapamiętuje poświadczenia. Przyszłe operacje MCP na zasobach mają otrzymywać cookies oraz Authorization przez wewnętrzne `requestHeaders(url)`, które dopuszcza wyłącznie origin backendu sesji. Nie ma jeszcze publicznego narzędzia MCP do takich requestów.
+Basic Auth: odpowiedź `401` i `WWW-Authenticate` przechodzą do przeglądarki, która może wyświetlić standardowe okno logowania. Po pierwszym żądaniu z `Authorization: Basic ...` proxy zapamiętuje poświadczenia. Operacje MCP na plikach i stanie backendu wykonują requesty przez własne proxy, które automatycznie dołącza cookies oraz Authorization sesji.
 
 To obsługuje cookies serwerowe. Logowanie wymagające czytania lub ustawiania cookies przez JS, OAuth, captcha, bezwzględne adresy w HTML i wymagania secure context mogą wymagać dalszej integracji. Zamknięcie strony usuwa jej zgłoszone zakładki; heartbeat WebSocket usuwa martwe połączenia, ale nie zamyka sesji proxy.
 
@@ -67,7 +71,7 @@ Oba narzędzia wymagają tylko krótkiego `id` ze statusu, np. `workflow_downloa
 
 Narzędzia nie wybierają innej zakładki, gdy wskazana zniknie (`WORKFLOW_NOT_FOUND` wymaga ponownego sprawdzenia statusu). Operacje na jednej stronie są kolejkowane. Najpierw aktywują wskazaną zakładkę, a następnie korzystają z `app.rootGraph.serialize()` lub `app.loadGraphData()`. Jest to zwykły ComfyUI Workflow JSON (`nodes`, `links`, grupy, pozycje, parametry, definicje subgrafów i pozostałe metadane), a nie format wykonawczy API.
 
-`workflow_upload` sprawdza podstawową strukturę grafu, zachowuje tożsamość zakładki i historię cofania. Edytor oznacza różnicę względem zapisanej wersji jako niezapisaną zmianę; wczytanie identycznej zapisanej zawartości może pozostawić zakładkę czystą. Przy błędzie ładowania most próbuje przywrócić poprzedni graf, jeżeli nadal jest w tej samej zakładce. Nie ma tokenu odczytu: podmiana może nadpisać poprawki użytkownika wykonane po odczycie. Nie ma jeszcze polecenia zapisu na backendzie ani narzędzi do assetów.
+`workflow_upload` sprawdza podstawową strukturę grafu, zachowuje tożsamość zakładki i historię cofania. Edytor oznacza różnicę względem zapisanej wersji jako niezapisaną zmianę; wczytanie identycznej zapisanej zawartości może pozostawić zakładkę czystą. Przy błędzie ładowania most próbuje przywrócić poprzedni graf, jeżeli nadal jest w tej samej zakładce. Nie ma tokenu odczytu: podmiana może nadpisać poprawki użytkownika wykonane po odczycie. Nie ma jeszcze polecenia zapisu workflow na backendzie. Transfer plików wejściowych i wynikowych obsługują osobne `backend_upload` i `backend_download`.
 
 `modified` i `temporary` opisują niezależne cechy. `modified` oznacza różnicę względem wczytanego lub zapisanego stanu; `temporary` oznacza workflow bez własnego zapisanego pliku na backendzie. Nowy, nietknięty workflow może więc mieć `modified: false` oraz `temporary: true`, a zmieniony zapisany projekt `modified: true` oraz `temporary: false`.
 
@@ -79,13 +83,27 @@ Potwierdzenie ma postać `{"id":"w1","accepted":true,"prompt_id":"..."}`. `accep
 
 ## Stan backendu
 
-`backend_inputs_list({"session_id":"..."})` wykonuje jeden GET `/internal/files/input` przez proxy z autoryzacją sesji. Zwraca `session_id`, `proxy_url`, `root_only` i `files`: oryginalne ciągi backendu w oryginalnej kolejności, np. `["example.png [input]"]`. `root_only` wynosi `false`, jeżeli choć jedna zwrócona ścieżka zawiera `/` lub `\`; w przeciwnym razie, także dla pustej listy, wynosi `true`. Opisuje zawartość odpowiedzi, nie gwarantuje kompletności listy. Dzięki temu podfoldery zwrócone przez przyszłą wersję backendu będą widoczne bez zmian w MCP. Nie dodaje dat, rozmiarów ani typów na podstawie rozszerzeń. Nie sprawdza plików osobnymi requestami, nie przeszukuje podfolderów ani zapisanych grafów i nie wymaga otwartej strony. Błąd HTTP lub nieprawidłowa odpowiedź są błędem narzędzia. Pobranie pliku jest możliwe przez `proxy_url` i `/view?type=input&filename=...&subfolder=...`; trzeba usunąć końcowe ` [input]`, rozdzielić nazwę i ewentualny podfolder oraz zakodować parametry URL.
+`backend_inputs_list({"session_id":"..."})` wykonuje jeden GET `/internal/files/input` przez proxy z autoryzacją sesji. Zwraca `session_id`, `proxy_url`, `root_only` i `files`: oryginalne ciągi backendu w oryginalnej kolejności, np. `["example.png [input]"]`. `root_only` wynosi `false`, jeżeli choć jedna zwrócona ścieżka zawiera `/` lub `\`; w przeciwnym razie, także dla pustej listy, wynosi `true`. Opisuje zawartość odpowiedzi, nie gwarantuje kompletności listy. Dzięki temu podfoldery zwrócone przez przyszłą wersję backendu będą widoczne bez zmian w MCP. Nie dodaje dat, rozmiarów ani typów na podstawie rozszerzeń. Nie sprawdza plików osobnymi requestami, nie przeszukuje podfolderów ani zapisanych grafów i nie wymaga otwartej strony. Błąd HTTP lub nieprawidłowa odpowiedź są błędem narzędzia. Do pobrania służy `backend_download`: przekazujemy ścieżkę bez końcowego ` [input]`. MCP sam rozdziela podfolder i nazwę oraz koduje parametry requestu.
 
 `backend_status({})` odpytuje API wszystkich backendów podłączonych przez sesje MCP; `backend_status({"session_id":"..."})` tylko wskazaną sesję. Zwraca tablicę `backends`, z adresem, ID sesji, `ok` i danymi lub błędem. Błąd jednego backendu nie ukrywa wyników pozostałych. Nie wymaga otwartej strony i nie aktywuje żadnej zakładki. Node wykonuje dwa odczyty `/api/jobs` przez własne proxy, automatycznie korzystając z zachowanych cookies i Authorization. Dla zakończonych zadań z wynikami pobiera dodatkowo `/api/jobs/{prompt_id}`, w małych partiach, aby zebrać wszystkie pliki, a nie tylko jeden podgląd z listy. Brak endpointu, błąd autoryzacji albo odpowiedź HTML zamiast JSON są zgłaszane jawnie, zamiast pustej listy.
 
 `active` zawiera wszystkie zadania `pending` i `in_progress`, niezależnie od wieku. `recent` zawiera `completed`, `failed` i `cancelled` z ostatnich 12 godzin. Okno liczymy wyłącznie od czasu zakończenia operacji. Zadania bez czasu zakończenia nie trafiają do `recent`; ich liczbę pokazuje `undated_history_count`. Korzystamy z historii zachowanej przez backend, bez własnego archiwum i bez przypisywania wyniku do ostatniego uruchomienia workflow.
 
-Każde zadanie zawiera `prompt_id` (backendowe ID zadania), `workflow_uuid` (backendowe ID grafu lub `null`), natywny `status`, `priority`, `create_time`, `execution_start_time`, `execution_end_time`, `elapsed_seconds` i zwięzły `error`. Czasy backendu są znacznikami Unix w milisekundach. Czas trwania podajemy tylko, jeżeli backend udostępni moment rozpoczęcia; w przeciwnym razie zwracamy `null`, bez zgadywania na podstawie czasu utworzenia. W `recent` pole `outputs` zawiera metadane plików: `filename`, `subfolder`, `type` i `url`. URL wskazuje standardowy endpoint `/view` naszego proxy, który przekazuje oryginalne bajty pliku wraz z autoryzacją sesji. Ten sam URL służy do podglądu w przeglądarce i pobrania pliku przez agenta. Parametry są kodowane, także dla spacji i znaków specjalnych. Błąd odczytu wyników pojedynczego zadania jest podany w `outputs_error`, bez ukrywania reszty statusu. Pomijamy pełne grafy, zawartość plików, podglądy osadzone w odpowiedziach, tracebacki i wejścia węzłów. Nie filtrujemy po naszych krótkich ID: agent może porównać `workflow_uuid` z listą w `status` albo po prostu zobaczyć wszystkie wykonania, także spoza MCP.
+Każde zadanie zawiera `prompt_id` (backendowe ID zadania), `workflow_uuid` (backendowe ID grafu lub `null`), natywny `status`, `priority`, `create_time`, `execution_start_time`, `execution_end_time`, `elapsed_seconds` i zwięzły `error`. Czasy backendu są znacznikami Unix w milisekundach. Czas trwania podajemy tylko, jeżeli backend udostępni moment rozpoczęcia; w przeciwnym razie zwracamy `null`, bez zgadywania na podstawie czasu utworzenia. W `recent` pole `outputs` zawiera metadane plików: `filename`, `subfolder`, `type` i złożone `path`. Nie zwracamy URL-i plików. `path` i `type` można przekazać bezpośrednio do `backend_download` z `session_id` danego backendu. Błąd odczytu wyników pojedynczego zadania jest podany w `outputs_error`, bez ukrywania reszty statusu. Pomijamy pełne grafy, zawartość plików, podglądy osadzone w odpowiedziach, tracebacki i wejścia węzłów. Nie filtrujemy po naszych krótkich ID: agent może porównać `workflow_uuid` z listą w `status` albo po prostu zobaczyć wszystkie wykonania, także spoza MCP.
+
+## Transfer plików
+
+```js
+backend_upload({session_id: "...", file: "E:/referencja.png", name: "referencja.png", subfolder: "projekt"})
+// {session_id: "...", file: "E:/referencja.png", path: "projekt/referencja.png", type: "input", bytes: 12345}
+
+backend_download({session_id: "...", path: "projekt/referencja.png", file: "E:/pobrana.png"})
+backend_download({session_id: "...", path: "projekt/render.mp4", type: "output", file: "E:/render.mp4"})
+```
+
+Upload wymaga bezwzględnej lokalnej ścieżki `file`. `name` jest opcjonalną nazwą docelową, domyślnie nazwą lokalnego pliku. `subfolder` jest opcjonalny, domyślnie główny input/. Wysyłamy multipart do `/upload/image` z `type=input`, bez pola overwrite i własnych hashy. Backend tworzy podfoldery i rozstrzyga kolizje; MCP zwraca faktyczną ścieżkę z odpowiedzi backendu, nie zgaduje nazwy. Ponowny upload identycznych bajtów pod tą samą nazwą może wskazać istniejący plik, a zmienionej zawartości plik z dopiskiem `(1)` itd. Upload nie zmienia grafu: zwrócone `path` agent wpisuje do odpowiedniego węzła. Nie ma automatycznych ponowień po błędzie.
+
+Download wymaga `session_id`, zdalnego `path` i bezwzględnego lokalnego `file`. `type` domyślnie wynosi input, dopuszcza też output i temp. MCP samo buduje `/view` z poprawnie zakodowanymi parametrami; agent nie musi znać URL ani portu proxy. Bajty są przesyłane strumieniowo do pliku tymczasowego obok celu, następnie kopiowane bez prawa nadpisania istniejącego celu. Nie ma argumentu overwrite. Nieudane pobranie usuwa plik tymczasowy; istniejący lokalny plik pozostaje bez zmian. Rodzic katalogu docelowego musi istnieć. Wynik zawiera wyłącznie `session_id`, lokalne `file`, zdalne `path`, `type` i `bytes`. Transfery korzystają z sesji bez otwartej strony, nie aktywują workflow i nie zwracają zawartości pliku ani URL-i.
 
 ## Kod
 
@@ -99,6 +117,7 @@ Każde zadanie zawiera `prompt_id` (backendowe ID zadania), `workflow_uuid` (bac
 - `src/log.ts`: zwięzły log diagnostyczny sesji.
 - `src/ports.ts`: zapamiętywanie pierwszego portu proxy dla backendu.
 - `src/backend.ts`: odczyt metadanych kolejki, historii z 12 godzin i listy plików w głównym input/.
+- `src/files.ts`: upload i strumieniowy download plików przez proxy sesji.
 
 Logi powstają w katalogu tymczasowym systemu: na Windows `%TEMP%\comfyui-mcp\<session_id>.jsonl`. `status` czeka na zapis oczekujących wpisów i zwraca ścieżkę w `reverse_proxy_log_path`, bez wczytywania treści do kontekstu agenta. `connect` wywołuje wewnętrznie tę samą metodę `status(id)`, dlatego zwraca identyczny zestaw pól. Pliki pozostają po rozłączeniu i restarcie i można je dalej czytać po wcześniej zwróconej ścieżce. Nie przechowujemy historii sesji w pamięci. Są materiałem tymczasowym i można je usuwać po zakończeniu diagnostyki.
 
