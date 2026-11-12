@@ -63,7 +63,8 @@ console.log('[ComfyUI MCP] Injected script loaded');
     for (const [id, wf] of tabs) if (!open.includes(wf)) { tabs.delete(id); ids.delete(wf); }
     for (const wf of open) if (!ids.has(wf)) { const id = crypto.randomUUID(); ids.set(wf, id); tabs.set(id, wf); }
     const inventory = [...tabs].map(([id, wf]) => ({ workflow_tab_id: id, name: wf.filename ?? '',
-      active: workflows.activeWorkflow === wf, modified: Boolean(wf.isModified), temporary: Boolean(wf.isTemporary) }));
+      active: workflows.activeWorkflow === wf, modified: Boolean(wf.isModified), temporary: Boolean(wf.isTemporary),
+      workflow_uuid: (workflows.activeWorkflow === wf ? app.rootGraph.id : wf.activeState?.id) ?? null }));
     const encoded = JSON.stringify({ type: 'tabs', tabs: inventory });
     if (socket?.readyState === WebSocket.OPEN && encoded !== lastInventory) { socket.send(encoded); lastInventory = encoded; }
   }

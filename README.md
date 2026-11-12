@@ -20,6 +20,7 @@ Opcjonalnie ustaw `COMFY_MCP_PORT`. Serwer i proxy nasłuchują wyłącznie na `
 |---|---|---|
 | `connect` | `url` | GET z limitem 10 s, następnie nowy lokalny reverse proxy na wolnym porcie i otwarcie domyślnej przeglądarki. Zwraca krótkie `session_id` i `proxy_url`. |
 | `status` | opcjonalne `session_id` | Informacje o jednej sesji lub lista wszystkich, ze ścieżką `reverse_proxy_log_path`. Bez wartości cookies i poświadczeń. |
+| `backend_status` | opcjonalne `session_id` | Bieżące zadania backendów, także uruchomione poza MCP: wszystkie aktywne i historia z ostatnich 24 godzin. |
 | `disconnect` | `session_id` | Zamyka proxy, HTTP i WebSocket, usuwa sesję oraz cookies. Backend działa dalej. |
 | `workflow_read` | `id`, `file`, opcjonalnie `overwrite` | Aktywuje wskazaną zakładkę i pobiera bieżący Workflow JSON, również niezapisane zmiany. Z plikiem docelowym zwraca zwięzłe podsumowanie. |
 | `workflow_replace` | `id`, `file` | Aktywuje zakładkę i podmienia graf. Bez zapisu na backendzie i bez uruchamiania generowania. |
@@ -56,7 +57,7 @@ CSP pozostaje bez zmian. Polityka dopuszczająca skrypty z tego samego originu p
 
 ## Praca z grafem
 
-Gotowy edytor otwiera jeden WebSocket `/_comfy_mcp/ws` na stronę przeglądarki. To połączenie obsługuje lokalny Node, niezależnie od przekazywanego WebSocket `/ws` backendu. Wewnętrzne zakładki są monitorowane przez subskrypcje stanu ComfyUI i zdarzenie `graphChanged`, bez obserwowania DOM. `status` zwraca `browser_connections` i `workflow_tabs` z polami `id`, `name`, `active`, `modified`, `temporary`. Wiele okien i kart może korzystać z jednej sesji proxy.
+Gotowy edytor otwiera jeden WebSocket `/_comfy_mcp/ws` na stronę przeglądarki. To połączenie obsługuje lokalny Node, niezależnie od przekazywanego WebSocket `/ws` backendu. Wewnętrzne zakładki są monitorowane przez subskrypcje stanu ComfyUI i zdarzenie `graphChanged`, bez obserwowania DOM. `status` zwraca `browser_connections` i `workflow_tabs` z polami `id`, `workflow_uuid`, `name`, `active`, `modified`, `temporary`. `workflow_uuid` pochodzi z grafu, także tymczasowego; brak dostępnego identyfikatora daje `null`. UUID może się powtarzać w kopiach dokumentu, a krótkie `id` kieruje operacje do konkretnej zakładki. Wiele okien i kart może korzystać z jednej sesji proxy.
 
 Po pierwszym połączeniu mostu u góry strony pojawia się subtelny baner `MCP Connect` z `Real URL` backendu (bez parametrów zapytania). Adres przekazuje Node w komunikacie powitalnym. Zielony baner oznacza połączenie mostu; po rozłączeniu pozostaje na stronie jako czerwony `MCP Disconnect`, zachowując adres. Po ponownym połączeniu wraca do zielonego. Baner używa Shadow DOM do izolacji stylów i nie przechwytuje kliknięć. Nie potwierdza dostępności GPU ani możliwości wykonania grafu.
 
@@ -70,6 +71,14 @@ Narzędzia nie wybierają innej zakładki, gdy wskazana zniknie (`WORKFLOW_NOT_F
 
 Wymagane `file` oznacza bezwzględną lokalną ścieżkę. Odczyt z eksportem zapisuje plik i zwraca tylko ID, stan oraz liczbę klocków i połączeń. Domyślnie nie nadpisuje istniejącego pliku (`overwrite: true` zezwala na nadpisanie). Podmiana z pliku zwraca podsumowanie zamiast całego grafu. Oba narzędzia obsługują wyłącznie lokalne pliki; argument z grafem JSON i odczyt bez pliku nie są obsługiwane. Brak strony, zamknięta zakładka, zajęty edytor i rozłączenie kończą się błędem. Timeout nie potwierdza wyniku podmiany: trzeba ponownie odczytać stan, zamiast automatycznie ponawiać operację.
 
+## Stan backendu
+
+`backend_status({})` odpytuje API wszystkich backendów podłączonych przez sesje MCP; `backend_status({"session_id":"..."})` tylko wskazaną sesję. Zwraca tablicę `backends`, z adresem, ID sesji, `ok` i danymi lub błędem. Błąd jednego backendu nie ukrywa wyników pozostałych. Nie wymaga otwartej strony i nie aktywuje żadnej zakładki. Node wykonuje dwa odczyty `/api/jobs` przez własne proxy, automatycznie korzystając z zachowanych cookies i Authorization. Brak endpointu, błąd autoryzacji albo odpowiedź HTML zamiast JSON są zgłaszane jawnie, zamiast pustej listy.
+
+`active` zawiera wszystkie zadania `pending` i `in_progress`, niezależnie od wieku. `recent` zawiera `completed`, `failed` i `cancelled` z ostatnich 24 godzin. Okno liczymy od czasu zakończenia, a przy jego braku od rozpoczęcia lub utworzenia. Zadania zakończone bez żadnego czasu nie trafiają do `recent`; ich liczbę pokazuje `undated_history_count`. Korzystamy z historii zachowanej przez backend, bez własnego archiwum i bez przypisywania wyniku do ostatniego uruchomienia workflow.
+
+Każde zadanie zawiera `prompt_id` (backendowe ID zadania), `workflow_uuid` (backendowe ID grafu lub `null`), natywny `status`, `priority`, `create_time`, `execution_start_time`, `execution_end_time`, `elapsed_seconds` i zwięzły `error`. Czasy backendu są znacznikami Unix w milisekundach. Czas trwania podajemy tylko, jeżeli backend udostępni moment rozpoczęcia; w przeciwnym razie zwracamy `null`, bez zgadywania na podstawie czasu utworzenia. Pomijamy pełne grafy, wyniki, podglądy, tracebacki i wejścia węzłów. Nie filtrujemy po naszych krótkich ID: agent może porównać `workflow_uuid` z listą w `status` albo po prostu zobaczyć wszystkie wykonania, także spoza MCP.
+
 ## Kod
 
 - `src/index.ts`: uruchomienie i zamknięcie procesu.
@@ -81,6 +90,7 @@ Wymagane `file` oznacza bezwzględną lokalną ścieżkę. Odczyt z eksportem za
 - `src/workflow.ts`: format grafu oraz lokalne pliki wejścia/wyjścia.
 - `src/log.ts`: zwięzły log diagnostyczny sesji.
 - `src/ports.ts`: zapamiętywanie pierwszego portu proxy dla backendu.
+- `src/backend.ts`: odczyt metadanych kolejki i historii z 24 godzin.
 
 Logi powstają w katalogu tymczasowym systemu: na Windows `%TEMP%\comfyui-mcp\<session_id>.jsonl`. `status` czeka na zapis oczekujących wpisów i zwraca ścieżkę w `reverse_proxy_log_path`, bez wczytywania treści do kontekstu agenta. `connect` wywołuje wewnętrznie tę samą metodę `status(id)`, dlatego zwraca identyczny zestaw pól. Pliki pozostają po rozłączeniu i restarcie i można je dalej czytać po wcześniej zwróconej ścieżce. Nie przechowujemy historii sesji w pamięci. Są materiałem tymczasowym i można je usuwać po zakończeniu diagnostyki.
 

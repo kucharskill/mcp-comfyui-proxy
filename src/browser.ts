@@ -7,7 +7,7 @@ import type { LogEvent } from './log.js';
 
 export const bridgePath = '/_comfy_mcp/ws';
 const tabsSchema = z.array(z.object({ workflow_tab_id: z.string().min(1).max(100), name: z.string().max(1000),
-  active: z.boolean(), modified: z.boolean(), temporary: z.boolean() })).max(1000);
+  active: z.boolean(), modified: z.boolean(), temporary: z.boolean(), workflow_uuid: z.string().max(100).nullable().default(null) })).max(1000);
 type Tab = z.infer<typeof tabsSchema>[number];
 let nextWorkflowId = 1;
 type Pending = { tab: string; resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };

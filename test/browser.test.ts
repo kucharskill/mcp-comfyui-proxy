@@ -28,8 +28,8 @@ async function publish(ws: WebSocket, tabs: unknown[]) {
   ws.send(JSON.stringify({ type: 'tabs', tabs }));
   const pong = once(ws, 'pong'); ws.ping(); await pong;
 }
-const tab = (id: string) => ({ workflow_tab_id: id, name: id, active: true, modified: false, temporary: true });
-const graph = { nodes: [{ id: 1, type: 'TestNode', pos: [11, 22], widgets_values: ['hello'] }], links: [], groups: [{ title: 'Group' }], version: 0.4 };
+const tab = (id: string) => ({ workflow_tab_id: id, name: id, active: true, modified: false, temporary: true, workflow_uuid: graph.id });
+const graph = { id: 'a6e21aad-53d6-44a5-a41e-dc07ab266f0f', nodes: [{ id: 1, type: 'TestNode', pos: [11, 22], widgets_values: ['hello'] }], links: [], groups: [{ title: 'Group' }], version: 0.4 };
 
 test('file-only workflow tools route across pages and sessions and preserve workflow metadata', async t => {
   const upstream = createServer((_req, res) => res.end('ok'));
@@ -54,6 +54,7 @@ test('file-only workflow tools route across pages and sessions and preserve work
     return status.workflow_tabs.find(t => t.name === name)!.id;
   };
   const workflowId = await getId(a.session_id, 'a'), otherId = await getId(b.session_id, 'a');
+  assert.match(JSON.stringify(await sessions.status(a.session_id)), new RegExp(graph.id));
   assert.match(workflowId, /^w\d+$/); assert.notEqual(workflowId, otherId);
   await publish(pageA, [tab('a')]); assert.equal(await getId(a.session_id, 'a'), workflowId);
   otherPage.on('message', raw => {

@@ -1,0 +1,92 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer, type Server } from 'node:http';
+import { once } from 'node:events';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { Sessions } from '../src/sessions.js';
+import { startMcp } from '../src/mcp.js';
+import { backendStatus } from '../src/backend.js';
+
+async function listen(server: Server) {
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const address = server.address(); assert(address && typeof address !== 'string');
+  return `http://127.0.0.1:${address.port}/`;
+}
+async function close(server: Server) {
+  server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+}
+
+test('backend_status reads external jobs without a frontend and reuses proxy cookies and Basic Auth', async t => {
+  const now = Date.now(), day = 24 * 60 * 60 * 1000;
+  const authorization = 'Basic ' + Buffer.from('test-user:test-password').toString('base64');
+  const uuid = 'a6e21aad-53d6-44a5-a41e-dc07ab266f0f';
+  const active = [{ id: 'external-running', status: 'in_progress', create_time: now - day * 3, workflow_id: uuid },
+    { id: 'external-queued', status: 'pending', create_time: now - day * 2, priority: 3 }];
+  const recent = [
+    { id: 'done', status: 'completed', workflow_id: uuid, execution_start_time: now - 20_000, execution_end_time: now - 5000,
+      outputs: { secret: 'output-secret' }, workflow: { secret: 'graph-secret' } },
+    { id: 'failed', status: 'failed', execution_end_time: now - 1000,
+      execution_error: { exception_type: 'ExampleError', exception_message: 'model missing', traceback: ['traceback-secret'], current_inputs: { secret: 'input-secret' } } },
+    { id: 'long-render-finished-today', status: 'completed', create_time: now - day * 3, execution_start_time: now - day * 2, execution_end_time: now - 100 },
+    { id: 'old', status: 'completed', execution_end_time: now - day * 2 },
+    { id: 'undated', status: 'completed' },
+  ];
+  let requests = 0;
+  const upstream = createServer((req, res) => {
+    if (req.url === '/') { res.end('backend'); return; }
+    if (req.url === '/login') { res.setHeader('set-cookie', 'sid=cookie-secret; HttpOnly; Path=/'); res.end('ok'); return; }
+    if (!req.url?.startsWith('/api/jobs?')) { res.writeHead(404).end(); return; }
+    requests++;
+    if (req.headers.authorization !== authorization || !req.headers.cookie?.includes('sid=cookie-secret')) { res.writeHead(401).end(); return; }
+    const statuses = new URL(req.url, 'http://local').searchParams.get('status');
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ jobs: statuses === 'pending,in_progress' ? active : recent }));
+  });
+  const sessions = new Sessions(async () => {}, 1000, null);
+  const app = await startMcp(0, sessions), client = new Client({ name: 'backend-test', version: '1' });
+  t.after(async () => { await client.close(); await app.close(); await close(upstream); });
+  const session = await sessions.connect(await listen(upstream)) as { session_id: string; proxy_url: string };
+  await fetch(session.proxy_url + 'login', { headers: { authorization } });
+  await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
+  const reply = await client.callTool({ name: 'backend_status', arguments: { session_id: session.session_id } });
+  assert(!reply.isError);
+  assert((await client.callTool({ name: 'backend_status', arguments: { id: 'w1' } })).isError);
+  const data = JSON.parse((reply.content as { text: string }[])[0].text).backends[0];
+  assert.equal(data.ok, true); assert.equal(requests, 2);
+  assert.deepEqual(data.active.map((job: { prompt_id: string }) => job.prompt_id), ['external-running', 'external-queued']);
+  assert.equal(data.active[0].workflow_uuid, uuid);
+  assert.equal(data.active[0].elapsed_seconds, null);
+  assert.equal(data.active[1].workflow_uuid, null);
+  assert.deepEqual(data.recent.map((job: { prompt_id: string }) => job.prompt_id), ['done', 'failed', 'long-render-finished-today']);
+  assert.equal(data.recent[0].elapsed_seconds, 15);
+  assert.equal(data.recent[1].error.exception_message, 'model missing');
+  assert.equal(data.undated_history_count, 1);
+  for (const secret of ['output-secret', 'graph-secret', 'traceback-secret', 'input-secret', 'cookie-secret', authorization]) assert(!JSON.stringify(data).includes(secret));
+  assert.match(JSON.stringify(await sessions.status(session.session_id)), /"browser_connections":0/);
+});
+
+test('24h cutoff includes its exact boundary and backend failures remain explicit per session', async t => {
+  const now = 1_800_000_000_000, cutoff = now - 86_400_000;
+  let mode = 'ok';
+  const upstream = createServer((req, res) => {
+    if (req.url === '/') { res.end('backend'); return; }
+    if (mode === 'missing') { res.writeHead(404).end('not supported'); return; }
+    if (mode === 'login') { res.setHeader('content-type', 'text/html'); res.end('<html>login</html>'); return; }
+    const active = req.url?.includes('pending');
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ jobs: active ? [] : [
+      { id: 'boundary', status: 'completed', execution_end_time: cutoff },
+      { id: 'older', status: 'completed', execution_end_time: cutoff - 1 },
+    ] }));
+  });
+  const url = await listen(upstream), sessions = new Sessions(async () => {}, 1000, null);
+  t.after(async () => { await sessions.close(); await close(upstream); });
+  assert.deepEqual((await backendStatus(url, now)).recent.map(job => job.prompt_id), ['boundary']);
+  const session = await sessions.connect(url) as { session_id: string };
+  mode = 'missing';
+  const missing = await sessions.backendStatus();
+  assert.equal(missing.backends[0].ok, false); assert.match(JSON.stringify(missing), /BACKEND_HTTP_404/);
+  mode = 'login';
+  assert.match(JSON.stringify(await sessions.backendStatus()), /BACKEND_INVALID_JOBS_RESPONSE/);
+  await assert.rejects(sessions.backendStatus('unknown'), /SESSION_NOT_FOUND/);
+});

@@ -5,6 +5,7 @@ import open from 'open';
 import { createSessionProxy } from './proxy.js';
 import { createSessionLog, describeUrl } from './log.js';
 import { PortPreferences, portPreferencesFile } from './ports.js';
+import { backendStatus } from './backend.js';
 
 export function normalizeUrl(input: string) {
   const url = new URL(input);
@@ -96,6 +97,21 @@ export class Sessions {
     const session = [...this.sessions.values()].find(s => s.proxy.browser.hasWorkflow(workflowId));
     if (!session) return Promise.reject(new Error('WORKFLOW_NOT_FOUND'));
     return session.proxy.browser.request(workflowId, method, workflow);
+  }
+  async backendStatus(sessionId?: string) {
+    if (sessionId && !this.sessions.has(sessionId)) throw new Error('SESSION_NOT_FOUND');
+    return { backends: await Promise.all([...this.sessions].filter(([id]) => !sessionId || id === sessionId).map(async ([id, session]) => {
+      const base = { session_id: id, backend_url: session.target };
+      try {
+        const data = await backendStatus(session.proxy.url);
+        session.log.write('backend.status', { active: data.active.length, recent: data.recent.length });
+        return { ...base, ok: true, ...data };
+      } catch (error) {
+        const code = error instanceof Error ? error.message : 'BACKEND_STATUS_FAILED';
+        session.log.write('backend.status_error', { code });
+        return { ...base, ok: false, error: code };
+      }
+    })) };
   }
   async close() {
     await this.serial(async () => {
