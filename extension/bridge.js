@@ -7,6 +7,7 @@ console.log('[ComfyUI MCP] Injected script loaded');
   const fail = code => { throw Object.assign(new Error(code), { code }); };
   let app, api, workflows, socket, stopped = false, suspended = false, reconnectTimer;
   let unsubscribe, unwatchActions, attempts = 0, lastInventory = '', syncing = false, queue = Promise.resolve();
+  let banner, backendUrl = '';
   const ids = new WeakMap(), tabs = new Map();
   window.__comfyMcpBridge = {
     status: () => ({ connected: socket?.readyState === WebSocket.OPEN, workflow_tab_ids: [...tabs.keys()] }),
@@ -15,8 +16,34 @@ console.log('[ComfyUI MCP] Injected script loaded');
       api?.removeEventListener('graphChanged', scheduleSync);
       window.removeEventListener('pagehide', pause); window.removeEventListener('pageshow', resume);
       socket?.close(1000, 'Bridge disposed'); tabs.clear();
+      banner?.remove();
     },
   };
+  function updateBanner(connected, url) {
+    if (url) backendUrl = url;
+    if (!backendUrl) return;
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = 'comfy-mcp-banner';
+      const root = banner.attachShadow({ mode: 'open' });
+      root.innerHTML = `<style>
+        :host { position:fixed; top:6px; left:50%; transform:translateX(-50%); z-index:2147483646;
+          max-width:calc(100vw - 24px); pointer-events:none; }
+        .banner { display:flex; align-items:center; gap:10px; padding:4px 10px; border:1px solid #377451;
+          border-radius:6px; background:rgba(20,39,28,.96); color:#a7edbf; box-shadow:0 2px 8px #0003;
+          font:11px/18px system-ui,sans-serif; white-space:nowrap; }
+        .status { font-weight:600; display:flex; align-items:center; gap:6px; }
+        .status::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor; }
+        .url { min-width:0; overflow:hidden; text-overflow:ellipsis; color:#c5d3ca; }
+        :host([data-connected="false"]) .banner { border-color:#b45858; background:rgba(55,23,23,.96); color:#ffaaaa; }
+        :host([data-connected="false"]) .url { color:#e1c4c4; }
+      </style><div class="banner" role="status"><span class="status"></span><span class="url"></span></div>`;
+      document.body.append(banner);
+    }
+    banner.dataset.connected = String(connected);
+    banner.shadowRoot.querySelector('.status').textContent = connected ? 'MCP Connect' : 'MCP Disconnect';
+    banner.shadowRoot.querySelector('.url').textContent = `Real URL: ${backendUrl}`;
+  }
   // Only startup waits; the inventory is maintained through ComfyUI state events.
   for (let n = 0; n < 300 && !stopped; n++) {
     app = window.comfyAPI?.app?.app; api = window.comfyAPI?.api?.api;
@@ -129,6 +156,7 @@ console.log('[ComfyUI MCP] Injected script loaded');
       let message; try { message = JSON.parse(event.data); } catch { return; }
       if (connection !== socket) return;
       if (message.type === 'welcome') {
+        updateBanner(true, message.backend_url);
         attempts = 0; sync(); console.log('[ComfyUI MCP] Workflow bridge connected');
       } else if (message.type === 'request') {
         queue = queue.catch(() => {}).then(async () => {
@@ -141,11 +169,13 @@ console.log('[ComfyUI MCP] Injected script loaded');
       }
     });
     connection.addEventListener('close', () => {
-      if (connection === socket && !stopped && !suspended) reconnectTimer = setTimeout(connect, Math.min(1000 * 2 ** attempts++, 15_000));
+      if (connection !== socket) return;
+      updateBanner(false);
+      if (!stopped && !suspended) reconnectTimer = setTimeout(connect, Math.min(1000 * 2 ** attempts++, 15_000));
     });
     connection.addEventListener('error', () => console.warn('[ComfyUI MCP] Workflow bridge connection failed'));
   }
-  function pause() { suspended = true; clearTimeout(reconnectTimer); socket?.close(1000, 'Page suspended'); }
+  function pause() { suspended = true; clearTimeout(reconnectTimer); updateBanner(false); socket?.close(1000, 'Page suspended'); }
   function resume() { if (suspended) { suspended = false; connect(); } }
   window.addEventListener('pagehide', pause); window.addEventListener('pageshow', resume);
   sync(); connect();

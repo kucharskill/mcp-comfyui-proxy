@@ -8,7 +8,7 @@ import { BrowserBridge, bridgePath } from './browser.js';
 
 export async function createSessionProxy(target: URL, initialCookies: string[] = [], log: LogEvent = () => {}, preferredPort?: number) {
   const jar = new CookieJar();
-  const browser = new BrowserBridge(log);
+  const browser = new BrowserBridge(log, 30_000, target.origin + target.pathname);
   const sockets = new Set<Socket>();
   const upstreamSockets = new Set<Socket>();
   let requests = 0;

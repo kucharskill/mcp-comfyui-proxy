@@ -17,7 +17,7 @@ export class BrowserBridge {
   private server = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024 });
   private connections = new Map<WebSocket, Connection>();
   private heartbeat: NodeJS.Timeout;
-  constructor(private log: LogEvent, private timeout = 30_000) {
+  constructor(private log: LogEvent, private timeout = 30_000, private backendUrl?: string) {
     this.heartbeat = setInterval(() => {
       for (const [socket, connection] of this.connections) {
         if (!connection.alive) { socket.terminate(); continue; }
@@ -63,7 +63,7 @@ export class BrowserBridge {
         } else throw new Error('UNKNOWN_MESSAGE');
       } catch { socket.close(1008, 'Invalid bridge message'); }
     });
-    socket.send(JSON.stringify({ type: 'welcome', protocol: 1 }));
+    socket.send(JSON.stringify({ type: 'welcome', protocol: 1, backend_url: this.backendUrl }));
   }
   status() {
     return { browser_connections: this.connections.size, workflow_tabs: [...this.connections.values()].flatMap(c =>
