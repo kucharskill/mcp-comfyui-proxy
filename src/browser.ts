@@ -11,7 +11,7 @@ const tabsSchema = z.array(z.object({ workflow_tab_id: z.string().min(1).max(100
 type Tab = z.infer<typeof tabsSchema>[number];
 let nextWorkflowId = 1;
 type Pending = { tab: string; resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
-type Connection = { tabs: (Tab & { workflow_id: string })[]; pending: Map<string, Pending>; alive: boolean };
+type Connection = { tabs: (Tab & { id: string })[]; pending: Map<string, Pending>; alive: boolean };
 
 export class BrowserBridge {
   private server = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024 });
@@ -49,7 +49,7 @@ export class BrowserBridge {
           const tabs = tabsSchema.parse(message.tabs);
           if (new Set(tabs.map(t => t.workflow_tab_id)).size !== tabs.length) throw new Error('DUPLICATE_TAB');
           connection.tabs = tabs.map(tab => ({ ...tab,
-            workflow_id: connection.tabs.find(t => t.workflow_tab_id === tab.workflow_tab_id)?.workflow_id ?? `w${nextWorkflowId++}` }));
+            id: connection.tabs.find(t => t.workflow_tab_id === tab.workflow_tab_id)?.id ?? `w${nextWorkflowId++}` }));
           for (const [id, pending] of connection.pending) if (!tabs.some(tab => tab.workflow_tab_id === pending.tab)) {
             clearTimeout(pending.timer); connection.pending.delete(id); pending.reject(new Error('TAB_CLOSED'));
           }
@@ -70,15 +70,15 @@ export class BrowserBridge {
       c.tabs.map(({ workflow_tab_id: _internal, ...tab }) => tab)) };
   }
   hasWorkflow(id: string) {
-    return [...this.connections].some(([socket, c]) => socket.readyState === WebSocket.OPEN && c.tabs.some(t => t.workflow_id === id));
+    return [...this.connections].some(([socket, c]) => socket.readyState === WebSocket.OPEN && c.tabs.some(t => t.id === id));
   }
   request(workflowId: string, method: 'read' | 'replace', workflow?: unknown) {
-    const found = [...this.connections].find(([socket, c]) => socket.readyState === WebSocket.OPEN && c.tabs.some(t => t.workflow_id === workflowId));
+    const found = [...this.connections].find(([socket, c]) => socket.readyState === WebSocket.OPEN && c.tabs.some(t => t.id === workflowId));
     if (!found) return Promise.reject(new Error('WORKFLOW_NOT_FOUND'));
     const [socket, connection] = found;
-    const tab = connection.tabs.find(t => t.workflow_id === workflowId)!.workflow_tab_id;
+    const tab = connection.tabs.find(t => t.id === workflowId)!.workflow_tab_id;
     const id = randomUUID();
-    this.log('workflow.request', { request_id: id, workflow_id: workflowId, method });
+    this.log('workflow.request', { request_id: id, id: workflowId, method });
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         connection.pending.delete(id); this.log('workflow.timeout', { request_id: id, method });
@@ -86,7 +86,7 @@ export class BrowserBridge {
       }, this.timeout);
       connection.pending.set(id, { tab, timer, resolve: value => {
         const { workflow_tab_id: _internal, ...result } = value as Record<string, unknown>;
-        this.log('workflow.completed', { request_id: id, method }); resolve({ ...result, workflow_id: workflowId }); },
+        this.log('workflow.completed', { request_id: id, method }); resolve({ ...result, id: workflowId }); },
         reject: error => { this.log('workflow.failed', { request_id: id, method, code: error.message }); reject(error); } });
       socket.send(JSON.stringify({ type: 'request', request_id: id, workflow_tab_id: tab, method, workflow }));
     });

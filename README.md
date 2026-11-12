@@ -21,8 +21,8 @@ Opcjonalnie ustaw `COMFY_MCP_PORT`. Serwer i proxy nasłuchują wyłącznie na `
 | `connect` | `url` | GET z limitem 10 s, następnie nowy lokalny reverse proxy na wolnym porcie i otwarcie domyślnej przeglądarki. Zwraca krótkie `session_id` i `proxy_url`. |
 | `status` | opcjonalne `session_id` | Informacje o jednej sesji lub lista wszystkich, ze ścieżką `reverse_proxy_log_path`. Bez wartości cookies i poświadczeń. |
 | `disconnect` | `session_id` | Zamyka proxy, HTTP i WebSocket, usuwa sesję oraz cookies. Backend działa dalej. |
-| `workflow_read` | `workflow_id`, `file`, opcjonalnie `overwrite` | Aktywuje wskazaną zakładkę i pobiera bieżący Workflow JSON, również niezapisane zmiany. Z plikiem docelowym zwraca zwięzłe podsumowanie. |
-| `workflow_replace` | `workflow_id`, `file` | Aktywuje zakładkę i podmienia graf. Bez zapisu na backendzie i bez uruchamiania generowania. |
+| `workflow_read` | `id`, `file`, opcjonalnie `overwrite` | Aktywuje wskazaną zakładkę i pobiera bieżący Workflow JSON, również niezapisane zmiany. Z plikiem docelowym zwraca zwięzłe podsumowanie. |
+| `workflow_replace` | `id`, `file` | Aktywuje zakładkę i podmienia graf. Bez zapisu na backendzie i bez uruchamiania generowania. |
 
 Przykład: `connect({"url":"http://127.0.0.1:8189/"})`.
 
@@ -56,15 +56,17 @@ CSP pozostaje bez zmian. Polityka dopuszczająca skrypty z tego samego originu p
 
 ## Praca z grafem
 
-Gotowy edytor otwiera jeden WebSocket `/_comfy_mcp/ws` na stronę przeglądarki. To połączenie obsługuje lokalny Node, niezależnie od przekazywanego WebSocket `/ws` backendu. Wewnętrzne zakładki są monitorowane przez subskrypcje stanu ComfyUI i zdarzenie `graphChanged`, bez obserwowania DOM. `status` zwraca `browser_connections` i `workflow_tabs` z polami `workflow_id`, `name`, `active`, `modified`, `temporary`. Wiele okien i kart może korzystać z jednej sesji proxy.
+Gotowy edytor otwiera jeden WebSocket `/_comfy_mcp/ws` na stronę przeglądarki. To połączenie obsługuje lokalny Node, niezależnie od przekazywanego WebSocket `/ws` backendu. Wewnętrzne zakładki są monitorowane przez subskrypcje stanu ComfyUI i zdarzenie `graphChanged`, bez obserwowania DOM. `status` zwraca `browser_connections` i `workflow_tabs` z polami `id`, `name`, `active`, `modified`, `temporary`. Wiele okien i kart może korzystać z jednej sesji proxy.
 
 Po pierwszym połączeniu mostu u góry strony pojawia się subtelny baner `MCP Connect` z `Real URL` backendu (bez parametrów zapytania). Adres przekazuje Node w komunikacie powitalnym. Zielony baner oznacza połączenie mostu; po rozłączeniu pozostaje na stronie jako czerwony `MCP Disconnect`, zachowując adres. Po ponownym połączeniu wraca do zielonego. Baner używa Shadow DOM do izolacji stylów i nie przechwytuje kliknięć. Nie potwierdza dostępności GPU ani możliwości wykonania grafu.
 
-Oba narzędzia wymagają tylko krótkiego `workflow_id` ze statusu, np. `workflow_read({"workflow_id":"w3","file":"E:/graf.json"})`. Jeden licznik procesu nadaje kolejne ID: `w1`, `w2`, `w3`. MCP wyszukuje sesję i stronę w istniejącym rejestrze; wewnętrzny identyfikator zakładki nie jest zwracany agentowi. Aktualizacje nazwy, aktywności i stanu zmian zachowują ID. Zamknięcie zakładki, utrata połączenia lub sesji usuwa przypisanie. Ponowne zgłoszenie dostaje nowe ID, a licznik nie cofa się w trakcie działania procesu. Po restarcie procesu licznik zaczyna od początku, więc agent pobiera aktualne ID przez `status`. Nie ma hashy ani dodatkowego indeksu historycznych ID.
+Oba narzędzia wymagają tylko krótkiego `id` ze statusu, np. `workflow_read({"id":"w3","file":"E:/graf.json"})`. Jeden licznik procesu nadaje kolejne ID: `w1`, `w2`, `w3`. MCP wyszukuje sesję i stronę w istniejącym rejestrze; wewnętrzny identyfikator zakładki nie jest zwracany agentowi. Aktualizacje nazwy, aktywności i stanu zmian zachowują ID. Zamknięcie zakładki, utrata połączenia lub sesji usuwa przypisanie. Ponowne zgłoszenie dostaje nowe ID, a licznik nie cofa się w trakcie działania procesu. Po restarcie procesu licznik zaczyna od początku, więc agent pobiera aktualne ID przez `status`. Nie ma hashy ani dodatkowego indeksu historycznych ID.
 
 Narzędzia nie wybierają innej zakładki, gdy wskazana zniknie (`WORKFLOW_NOT_FOUND` wymaga ponownego sprawdzenia statusu). Operacje na jednej stronie są kolejkowane. Najpierw aktywują wskazaną zakładkę, a następnie korzystają z `app.rootGraph.serialize()` lub `app.loadGraphData()`. Jest to zwykły ComfyUI Workflow JSON (`nodes`, `links`, grupy, pozycje, parametry, definicje subgrafów i pozostałe metadane), a nie format wykonawczy API.
 
 `workflow_replace` sprawdza podstawową strukturę grafu, zachowuje tożsamość zakładki i historię cofania. Edytor oznacza różnicę względem zapisanej wersji jako niezapisaną zmianę; wczytanie identycznej zapisanej zawartości może pozostawić zakładkę czystą. Przy błędzie ładowania most próbuje przywrócić poprzedni graf, jeżeli nadal jest w tej samej zakładce. Nie ma tokenu odczytu: podmiana może nadpisać poprawki użytkownika wykonane po odczycie. Nie ma jeszcze polecenia zapisu na backendzie ani narzędzi do assetów.
+
+`modified` i `temporary` opisują niezależne cechy. `modified` oznacza różnicę względem wczytanego lub zapisanego stanu; `temporary` oznacza workflow bez własnego zapisanego pliku na backendzie. Nowy, nietknięty workflow może więc mieć `modified: false` oraz `temporary: true`, a zmieniony zapisany projekt `modified: true` oraz `temporary: false`.
 
 Wymagane `file` oznacza bezwzględną lokalną ścieżkę. Odczyt z eksportem zapisuje plik i zwraca tylko ID, stan oraz liczbę klocków i połączeń. Domyślnie nie nadpisuje istniejącego pliku (`overwrite: true` zezwala na nadpisanie). Podmiana z pliku zwraca podsumowanie zamiast całego grafu. Oba narzędzia obsługują wyłącznie lokalne pliki; argument z grafem JSON i odczyt bez pliku nie są obsługiwane. Brak strony, zamknięta zakładka, zajęty edytor i rozłączenie kończą się błędem. Timeout nie potwierdza wyniku podmiany: trzeba ponownie odczytać stan, zamiast automatycznie ponawiać operację.
 

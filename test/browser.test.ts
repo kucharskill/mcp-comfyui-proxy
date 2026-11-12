@@ -50,8 +50,8 @@ test('file-only workflow tools route across pages and sessions and preserve work
   await publish(pageA, [tab('a')]); await publish(pageB, [tab('b')]);
   await publish(otherPage, [tab('a')]);
   const getId = async (sessionId: string, name: string) => {
-    const status = await sessions.status(sessionId) as { workflow_tabs: { workflow_id: string; name: string }[] };
-    return status.workflow_tabs.find(t => t.name === name)!.workflow_id;
+    const status = await sessions.status(sessionId) as { workflow_tabs: { id: string; name: string }[] };
+    return status.workflow_tabs.find(t => t.name === name)!.id;
   };
   const workflowId = await getId(a.session_id, 'a'), otherId = await getId(b.session_id, 'a');
   assert.match(workflowId, /^w\d+$/); assert.notEqual(workflowId, otherId);
@@ -74,11 +74,11 @@ test('file-only workflow tools route across pages and sessions and preserve work
   await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
   const tools = (await client.listTools()).tools;
   for (const tool of tools.filter(t => t.name.startsWith('workflow_'))) {
-    assert.deepEqual(tool.inputSchema.required, ['workflow_id', 'file']);
+    assert.deepEqual(tool.inputSchema.required, ['id', 'file']);
     assert(!('session_id' in tool.inputSchema.properties!) && !('workflow_tab_id' in tool.inputSchema.properties!));
     assert(!('workflow' in tool.inputSchema.properties!));
   }
-  const args = { workflow_id: workflowId };
+  const args = { id: workflowId };
   const output = join(dir, 'workflow.json');
   const first = await client.callTool({ name: 'workflow_read', arguments: { ...args, file: output } });
   assert(!first.isError); assert.deepEqual(JSON.parse(await readFile(output, 'utf8')), graph);
@@ -97,7 +97,7 @@ test('file-only workflow tools route across pages and sessions and preserve work
   assert(!read.isError); assert.deepEqual(JSON.parse(await readFile(join(dir, 'read.json'), 'utf8')), changed);
   assert(!JSON.stringify(read).includes('widgets_values'));
   assert(!JSON.stringify(read).includes('workflow_tab_id'));
-  const other = await client.callTool({ name: 'workflow_read', arguments: { workflow_id: otherId, file: join(dir, 'other.json') } });
+  const other = await client.callTool({ name: 'workflow_read', arguments: { id: otherId, file: join(dir, 'other.json') } });
   assert(!other.isError); assert.deepEqual(JSON.parse(await readFile(join(dir, 'other.json'), 'utf8')), graph);
   assert(!(await client.callTool({ name: 'workflow_replace', arguments: { ...args, file: output } })).isError);
   assert.deepEqual(state, graph);
@@ -112,7 +112,7 @@ test('file-only workflow tools route across pages and sessions and preserve work
   assert.notEqual(reopenedId, workflowId);
   await sessions.disconnect(a.session_id);
   await assert.rejects(sessions.workflowRequest(reopenedId, 'read'), /WORKFLOW_NOT_FOUND/);
-  assert(!(await client.callTool({ name: 'workflow_read', arguments: { workflow_id: otherId, file: join(dir, 'other.json'), overwrite: true } })).isError);
+  assert(!(await client.callTool({ name: 'workflow_read', arguments: { id: otherId, file: join(dir, 'other.json'), overwrite: true } })).isError);
 });
 
 test('bridge ignores another page response and cancels requests on tab close/disconnect/timeout', async t => {
@@ -123,21 +123,21 @@ test('bridge ignores another page response and cancels requests on tab close/dis
   const a = await browser(url), b = await browser(url);
   t.after(async () => { a.terminate(); b.terminate(); bridge.close(); await stop(server); });
   await publish(a, [tab('a')]); await publish(b, [tab('b')]);
-  const idA = bridge.status().workflow_tabs.find(t => t.name === 'a')!.workflow_id;
-  const idB = bridge.status().workflow_tabs.find(t => t.name === 'b')!.workflow_id;
+  const idA = bridge.status().workflow_tabs.find(t => t.name === 'a')!.id;
+  const idB = bridge.status().workflow_tabs.find(t => t.name === 'b')!.id;
   const requested = once(a, 'message');
   const read = bridge.request(idA, 'read');
   const request = JSON.parse(String((await requested)[0]));
   b.send(JSON.stringify({ type: 'result', request_id: request.request_id, ok: true, result: { workflow_tab_id: 'a', stolen: true } }));
   await publish(b, [tab('b')]);
   a.send(JSON.stringify({ type: 'result', request_id: request.request_id, ok: true, result: { workflow_tab_id: 'a', correct: true } }));
-  assert.deepEqual(await read, { workflow_id: idA, correct: true });
+  assert.deepEqual(await read, { id: idA, correct: true });
   const closing = assert.rejects(bridge.request(idA, 'read'), /TAB_CLOSED/);
   await publish(a, []); await closing;
   const disconnected = assert.rejects(bridge.request(idB, 'read'), /BROWSER_DISCONNECTED/);
   b.close(); await once(b, 'close'); await disconnected;
   await publish(a, [tab('a')]);
-  const reopenedId = bridge.status().workflow_tabs.find(t => t.name === 'a')!.workflow_id;
+  const reopenedId = bridge.status().workflow_tabs.find(t => t.name === 'a')!.id;
   await assert.rejects(bridge.request(reopenedId, 'replace', graph), /BROWSER_TIMEOUT_OUTCOME_UNKNOWN/);
   assert.equal(bridge.status().browser_connections, 1);
 });

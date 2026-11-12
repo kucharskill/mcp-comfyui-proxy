@@ -4,7 +4,7 @@ import { copyFile, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs';
 
 export const workflowSchema = z.object({ nodes: z.array(z.object({ id: z.union([z.string(), z.number()]), type: z.string() }).loose()), links: z.array(z.unknown()) }).loose();
-export const workflowResultSchema = z.object({ workflow_id: z.string(), modified: z.boolean(), temporary: z.boolean(), workflow: workflowSchema }).loose();
+export const workflowResultSchema = z.object({ id: z.string(), modified: z.boolean(), temporary: z.boolean(), workflow: workflowSchema }).loose();
 export function summary(result: z.infer<typeof workflowResultSchema>) {
   const { workflow, ...rest } = result;
   return { ...rest, format: 'comfyui-workflow', nodes: workflow.nodes.length, links: workflow.links.length };
