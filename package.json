@@ -1,25 +1,32 @@
 {
   "name": "comfyui-mcp-local",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Selected comfy-cli operations and an on-demand skill library over MCP",
+  "description": "Local HTTP MCP with isolated ComfyUI reverse-proxy sessions",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "start": "node src/index.js",
-    "test": "node --test test/*.test.js"
+    "build": "tsc",
+    "start": "node dist/src/index.js",
+    "check": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/server": "^2.4.0",
-    "cross-spawn": "^7.0.6",
-    "which": "^6.0.0",
+    "httpxy": "^0.5.6",
+    "open": "^11.0.4",
+    "tough-cookie": "^6.1.0",
     "ws": "^8.22.2",
     "zod": "^4.0.0"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "^2.4.0"
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@types/node": "^26.6.6",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
   }
 }

@@ -1,4 +1,5 @@
 node_modules/
+dist/
 vendor/
 log.json
 *.tmp

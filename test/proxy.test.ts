@@ -1,0 +1,153 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer, type Server } from 'node:http';
+import { once } from 'node:events';
+import { WebSocket, WebSocketServer } from 'ws';
+import { Sessions } from '../src/sessions.js';
+import { createSessionProxy } from '../src/proxy.js';
+import { startMcp } from '../src/mcp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+
+type Status = { session_id: string; proxy_url: string; probe_status: number; cookie_count: number };
+async function listen(server: Server) {
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  return `http://127.0.0.1:${address.port}/`;
+}
+async function stop(server: Server) {
+  server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+}
+
+test('connect probes first, accepts auth pages, replaces and forgets sessions', async t => {
+  const upstream = createServer((_req, res) => { res.writeHead(401, { 'set-cookie': 'login=secret; HttpOnly; Path=/' }).end('login'); });
+  const url = await listen(upstream);
+  const opened: string[] = [];
+  const sessions = new Sessions(async url => { opened.push(url); }, 150);
+  t.after(async () => { await sessions.close(); await stop(upstream); });
+  const first = await sessions.connect(url) as Status;
+  assert.equal(first.probe_status, 401);
+  assert.equal(first.cookie_count, 1);
+  assert.deepEqual(opened, [first.proxy_url]);
+  const second = await sessions.connect(url.replace(/\/$/, '')) as Status;
+  assert.notEqual(second.session_id, first.session_id);
+  assert.notEqual(second.proxy_url, first.proxy_url);
+  assert.throws(() => sessions.status(first.session_id), /SESSION_NOT_FOUND/);
+  await assert.rejects(fetch(first.proxy_url));
+  await stop(upstream);
+  await assert.rejects(sessions.connect(url), /BACKEND_UNREACHABLE/);
+  assert.equal((sessions.status(second.session_id) as Status).session_id, second.session_id);
+  assert.equal(opened.length, 2);
+  await sessions.disconnect(second.session_id);
+  assert.deepEqual(sessions.status(), { sessions: [] });
+  await assert.rejects(sessions.disconnect(second.session_id), /SESSION_NOT_FOUND/);
+});
+
+test('timeout and browser launch failure do not leave sessions', async t => {
+  const hanging = createServer(() => {});
+  const url = await listen(hanging);
+  const sessions = new Sessions(async () => { throw Error('no browser'); }, 60);
+  t.after(async () => { await sessions.close(); await stop(hanging); });
+  await assert.rejects(sessions.connect(url), /BACKEND_UNREACHABLE/);
+  assert.deepEqual(sessions.status(), { sessions: [] });
+  hanging.removeAllListeners('request');
+  hanging.on('request', (_req, res) => res.end('ok'));
+  await assert.rejects(sessions.connect(url), /BROWSER_OPEN_FAILED/);
+  assert.deepEqual(sessions.status(), { sessions: [] });
+});
+
+test('HTTP streams bodies, cookies stay isolated, auth passes without retention, WS closes', async t => {
+  const seen: { cookie?: string; authorization?: string; url?: string; origin?: string }[] = [];
+  const upstream = createServer(async (req, res) => {
+    seen.push({ cookie: req.headers.cookie, authorization: req.headers.authorization, url: req.url, origin: req.headers.origin });
+    if (req.url === '/base/login') res.setHeader('set-cookie', ['sid=secret; HttpOnly; Path=/base', 'secure=yes; Secure; Path=/base']);
+    if (req.url === '/base/logout') res.setHeader('set-cookie', 'sid=; Max-Age=0; Path=/base');
+    if (req.url === '/base/redirect') { res.writeHead(302, { location: '/base/next?a=1' }).end(); return; }
+    if (req.headers.range) { res.writeHead(206, { 'content-range': 'bytes 1-2/4' }).end(Buffer.from([1, 2])); return; }
+    const chunks = []; for await (const chunk of req) chunks.push(chunk);
+    res.end(Buffer.concat(chunks));
+  });
+  const url = await listen(upstream);
+  const wss = new WebSocketServer({ server: upstream });
+  wss.on('connection', (ws, req) => { ws.send(req.headers.cookie ?? ''); ws.on('message', value => ws.send(value)); });
+  const a = await createSessionProxy(new URL('base/', url));
+  const b = await createSessionProxy(new URL('base/', url));
+  t.after(async () => { await a.close(); await b.close(); wss.close(); await stop(upstream); });
+  const login = await fetch(a.url + 'login');
+  assert.equal(login.headers.get('set-cookie'), null);
+  await login.text();
+  await fetch(a.url + 'check', { headers: { cookie: 'foreign=bad', authorization: 'Bearer once', origin: a.url.slice(0, -1) } });
+  assert.match(seen.at(-1)?.cookie ?? '', /sid=secret/);
+  assert.doesNotMatch(seen.at(-1)?.cookie ?? '', /foreign/);
+  assert.equal(seen.at(-1)?.authorization, 'Bearer once');
+  assert.equal(seen.at(-1)?.origin, new URL(url).origin);
+  await fetch(a.url + 'check'); assert.equal(seen.at(-1)?.authorization, undefined);
+  await fetch(b.url + 'check'); assert.equal(seen.at(-1)?.cookie, undefined);
+  assert.match(a.requestHeaders(new URL('base/check', url).href).cookie, /sid=secret/);
+  assert.throws(() => a.requestHeaders('https://example.com/'), /CROSS_ORIGIN/);
+  assert(!JSON.stringify(a.status()).includes('secret'));
+  const binary = Buffer.from([0, 255, 1, 127]);
+  assert.deepEqual(Buffer.from(await (await fetch(a.url + 'upload?q=1', { method: 'POST', body: binary })).arrayBuffer()), binary);
+  assert.equal(seen.at(-1)?.url, '/base/upload?q=1');
+  const range = await fetch(a.url + 'video', { headers: { range: 'bytes=1-2' } });
+  assert.equal(range.status, 206); assert.deepEqual([...new Uint8Array(await range.arrayBuffer())], [1, 2]);
+  const redirect = await fetch(a.url + 'redirect', { redirect: 'manual' });
+  assert.equal(redirect.headers.get('location'), a.url + 'next?a=1');
+  await fetch(a.url + 'logout');
+  assert.doesNotMatch(a.requestHeaders(new URL('base/check', url).href).cookie ?? '', /sid=/);
+  await fetch(a.url + 'login');
+  assert.equal((await fetch(a.url + 'check', { headers: { origin: 'https://foreign.example' } })).status, 403);
+  const ws = new WebSocket(a.url.replace('http:', 'ws:') + 'ws');
+  const message = once(ws, 'message');
+  await once(ws, 'open'); assert.match(String((await message)[0]), /sid=secret/);
+  const closed = once(ws, 'close');
+  // a.close is deliberately tested once here; cleanup uses an already closed server.
+  await a.close(); await closed;
+  await fetch(b.url + 'logout');
+  await assert.rejects(fetch(a.url));
+});
+
+test('redirect probe does not follow login; backend failure becomes 502', async t => {
+  const upstream = createServer((_req, res) => res.writeHead(302, { location: 'https://login.invalid/' }).end());
+  const url = await listen(upstream);
+  const sessions = new Sessions(async () => {});
+  t.after(async () => { await sessions.close(); await stop(upstream); });
+  const session = await sessions.connect(url) as Status;
+  assert.equal(session.probe_status, 302);
+  const redirect = await fetch(session.proxy_url, { redirect: 'manual' });
+  assert.equal(redirect.headers.get('location'), 'https://login.invalid/');
+  await stop(upstream);
+  const failure = await fetch(session.proxy_url);
+  assert.equal(failure.status, 502);
+  assert.match(JSON.stringify(sessions.status()), /UPSTREAM_REQUEST_FAILED/);
+});
+
+test('secure HttpOnly cookies are retained for HTTPS requests only', async t => {
+  const proxy = await createSessionProxy(new URL('https://example.com/'), [
+    'auth=secret; Secure; HttpOnly; Path=/',
+    'deleted=old; Max-Age=0; Path=/',
+    'nested=yes; Path=/assets',
+    'wrong=bad; Domain=other.example; Path=/',
+  ]);
+  t.after(() => proxy.close());
+  assert.equal(proxy.requestHeaders().cookie, 'auth=secret');
+  assert.match(proxy.requestHeaders('https://example.com/assets/file').cookie, /nested=yes/);
+  assert.throws(() => proxy.requestHeaders('http://example.com/'), /CROSS_ORIGIN_REQUEST/);
+  assert.equal(proxy.status().cookie_count, 2);
+});
+
+test('MCP HTTP exposes exactly connect, status, disconnect shared between clients', async t => {
+  const upstream = createServer((_req, res) => res.end('ok'));
+  const url = await listen(upstream);
+  const app = await startMcp(0, new Sessions(async () => {}));
+  const client = new Client({ name: 'test', version: '1' });
+  const other = new Client({ name: 'other', version: '1' });
+  t.after(async () => { await client.close(); await other.close(); await app.close(); await stop(upstream); });
+  await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
+  await other.connect(new StreamableHTTPClientTransport(new URL(app.url)));
+  assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(), ['connect', 'disconnect', 'status']);
+  const connected = await client.callTool({ name: 'connect', arguments: { url } });
+  assert(!connected.isError);
+  const status = await other.callTool({ name: 'status', arguments: {} });
+  assert.match(JSON.stringify(status), /session_id/);
+});
