@@ -11,7 +11,7 @@ export function createMcp(sessions: Sessions) {
     catch (error) { return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : 'REQUEST_FAILED' }] }; }
   };
   mcp.registerTool('connect', { description: 'Probe an HTTP(S) backend, create an isolated local proxy and open the default browser. Replaces an existing session for the same URL.', inputSchema: z.object({ url: z.string().url() }) }, ({ url }) => result(() => sessions.connect(url)));
-  mcp.registerTool('status', { description: 'List sessions or inspect one session. Never returns credentials.', inputSchema: z.object({ session_id: z.string().optional() }) }, ({ session_id }) => result(() => sessions.status(session_id)));
+  mcp.registerTool('status', { description: 'List sessions or inspect one session, including reverse_proxy_log_path for diagnostics. Never returns credentials.', inputSchema: z.object({ session_id: z.string().optional() }) }, ({ session_id }) => result(() => sessions.status(session_id)));
   mcp.registerTool('disconnect', { description: 'Close a local proxy and forget its session, without stopping the backend.', inputSchema: z.object({ session_id: z.string().min(1) }) }, ({ session_id }) => result(() => sessions.disconnect(session_id)));
   return mcp;
 }

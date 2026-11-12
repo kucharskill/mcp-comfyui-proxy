@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { WebSocket, WebSocketServer } from 'ws';
 import { Sessions } from '../src/sessions.js';
@@ -10,7 +11,7 @@ import { createSessionProxy } from '../src/proxy.js';
 import { startMcp } from '../src/mcp.js';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 
-type Status = { session_id: string; proxy_url: string; probe_status: number; cookie_count: number };
+type Status = { session_id: string; proxy_url: string; probe_status: number; cookie_count: number; reverse_proxy_log_path: string };
 async function listen(server: Server) {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const address = server.address();
@@ -34,14 +35,14 @@ test('connect probes first, accepts auth pages, replaces and forgets sessions', 
   const second = await sessions.connect(url.replace(/\/$/, '')) as Status;
   assert.notEqual(second.session_id, first.session_id);
   assert.notEqual(second.proxy_url, first.proxy_url);
-  assert.throws(() => sessions.status(first.session_id), /SESSION_NOT_FOUND/);
+  await assert.rejects(sessions.status(first.session_id), /SESSION_NOT_FOUND/);
   await assert.rejects(fetch(first.proxy_url));
   await stop(upstream);
   await assert.rejects(sessions.connect(url), /BACKEND_UNREACHABLE/);
-  assert.equal((sessions.status(second.session_id) as Status).session_id, second.session_id);
+  assert.equal((await sessions.status(second.session_id) as Status).session_id, second.session_id);
   assert.equal(opened.length, 2);
   await sessions.disconnect(second.session_id);
-  assert.deepEqual(sessions.status(), { sessions: [] });
+  assert.deepEqual(await sessions.status(), { sessions: [] });
   await assert.rejects(sessions.disconnect(second.session_id), /SESSION_NOT_FOUND/);
 });
 
@@ -51,11 +52,11 @@ test('timeout and browser launch failure do not leave sessions', async t => {
   const sessions = new Sessions(async () => { throw Error('no browser'); }, 60);
   t.after(async () => { await sessions.close(); await stop(hanging); });
   await assert.rejects(sessions.connect(url), /BACKEND_UNREACHABLE/);
-  assert.deepEqual(sessions.status(), { sessions: [] });
+  assert.deepEqual(await sessions.status(), { sessions: [] });
   hanging.removeAllListeners('request');
   hanging.on('request', (_req, res) => res.end('ok'));
   await assert.rejects(sessions.connect(url), /BROWSER_OPEN_FAILED/);
-  assert.deepEqual(sessions.status(), { sessions: [] });
+  assert.deepEqual(await sessions.status(), { sessions: [] });
 });
 
 test('HTTP streams bodies, cookies and authorization stay isolated, WS closes', async t => {
@@ -131,7 +132,7 @@ test('redirect probe does not follow login; backend failure becomes 502', async 
   await stop(upstream);
   const failure = await fetch(session.proxy_url);
   assert.equal(failure.status, 502);
-  assert.match(JSON.stringify(sessions.status()), /UPSTREAM_REQUEST_FAILED/);
+  assert.match(JSON.stringify(await sessions.status()), /UPSTREAM_REQUEST_FAILED/);
 });
 
 test('secure HttpOnly cookies are retained for HTTPS requests only', async t => {
@@ -148,7 +149,7 @@ test('secure HttpOnly cookies are retained for HTTPS requests only', async t => 
   assert.equal(proxy.status().cookie_count, 2);
 });
 
-test('MCP HTTP exposes exactly connect, status, disconnect shared between clients', async t => {
+test('MCP HTTP exposes connect, status, disconnect with shared status including log path', async t => {
   const upstream = createServer((_req, res) => res.end('ok'));
   const url = await listen(upstream);
   const app = await startMcp(0, new Sessions(async () => {}));
@@ -162,6 +163,57 @@ test('MCP HTTP exposes exactly connect, status, disconnect shared between client
   assert(!connected.isError);
   const status = await other.callTool({ name: 'status', arguments: {} });
   assert.match(JSON.stringify(status), /session_id/);
+  const session = JSON.parse((connected.content as { text: string }[])[0].text) as Status;
+  const inspected = await other.callTool({ name: 'status', arguments: { session_id: session.session_id } });
+  const inspectedSession = JSON.parse((inspected.content as { text: string }[])[0].text) as Status;
+  assert.deepEqual(inspectedSession, session);
+  assert(session.reverse_proxy_log_path.endsWith(session.session_id + '.jsonl'));
+  assert.match(await readFile(session.reverse_proxy_log_path, 'utf8'), /session.created/);
+});
+
+test('session logs record useful failures and writes without bodies, tokens or GET noise', async t => {
+  const upstream = createServer((req, res) => {
+    req.resume();
+    if (req.url?.startsWith('/fail')) res.writeHead(403);
+    res.end('ok');
+  });
+  const url = await listen(upstream);
+  const wss = new WebSocketServer({ server: upstream });
+  const sessions = new Sessions(async () => {});
+  t.after(async () => { await sessions.close(); wss.close(); await stop(upstream); });
+  const session = await sessions.connect(url) as Status;
+  await fetch(session.proxy_url + 'assets/script.js');
+  await fetch(session.proxy_url + 'prompt?token=query-secret', {
+    method: 'POST', headers: { authorization: 'Bearer auth-secret', 'x-csrf-token': 'csrf-secret', 'content-type': 'application/json' },
+    body: JSON.stringify({ secret: 'body-secret' }),
+  });
+  await fetch(session.proxy_url + 'fail?token=query-secret');
+  const ws = new WebSocket(session.proxy_url.replace('http:', 'ws:') + 'ws?token=ws-secret');
+  await once(ws, 'open'); ws.close(); await once(ws, 'close');
+  const log = await sessions.status(session.session_id) as Status;
+  const text = await readFile(log.reverse_proxy_log_path, 'utf8');
+  const events = text.trim().split('\n').map(line => JSON.parse(line));
+  assert(events.some(e => e.event === 'session.created'));
+  const post = events.find(e => e.event === 'http.end' && e.path === '/prompt');
+  assert.equal(post.method, 'POST'); assert.equal(post.status, 200);
+  assert.equal(post.authorization_present, true); assert.equal(post.csrf_header_present, true);
+  assert.deepEqual(post.query_keys, ['token']);
+  assert.equal(typeof post.duration_ms, 'number');
+  assert(events.some(e => e.event === 'http.end' && e.status === 403));
+  assert(events.some(e => e.event === 'ws.connect'));
+  assert(events.some(e => e.event === 'ws.open' && e.status === 101));
+  assert(!text.includes('/assets/script.js'));
+  for (const secret of ['query-secret', 'auth-secret', 'csrf-secret', 'body-secret', 'ws-secret']) assert(!text.includes(secret));
+  await stop(upstream);
+  await fetch(session.proxy_url + 'unreachable');
+  await sessions.status(session.session_id);
+  const failed = await readFile(log.reverse_proxy_log_path, 'utf8');
+  assert.match(failed, /upstream.error/); assert.match(failed, /ECONNREFUSED/);
+  await sessions.disconnect(session.session_id);
+  const closed = await readFile(log.reverse_proxy_log_path, 'utf8');
+  assert.match(closed, /"reason":"disconnect"/);
+  assert.match(closed, /ws.closed/);
+  await assert.rejects(sessions.status(session.session_id), /SESSION_NOT_FOUND/);
 });
 
 test('untrusted HTTPS supports probing, Basic Auth, secure cookies and WSS', async t => {
@@ -205,9 +257,9 @@ test('untrusted HTTPS supports probing, Basic Auth, secure cookies and WSS', asy
   await once(ws, 'open');
   assert.equal(String((await first)[0]), 'sid=secret');
   ws.close(); await once(ws, 'close');
-  const status = JSON.stringify(sessions.status());
+  const status = JSON.stringify(await sessions.status());
   assert(!status.includes('secret') && !status.includes(credentials));
   const replacement = await sessions.connect(url) as Status;
   assert.equal((await fetch(replacement.proxy_url)).status, 401);
-  assert.throws(() => sessions.status(session.session_id), /SESSION_NOT_FOUND/);
+  await assert.rejects(sessions.status(session.session_id), /SESSION_NOT_FOUND/);
 });

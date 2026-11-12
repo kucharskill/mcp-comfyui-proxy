@@ -3,6 +3,7 @@ import { get as httpGet } from 'node:http';
 import { get as httpsGet } from 'node:https';
 import open from 'open';
 import { createSessionProxy } from './proxy.js';
+import { createSessionLog, describeUrl } from './log.js';
 
 export function normalizeUrl(input: string) {
   const url = new URL(input);
@@ -13,7 +14,7 @@ export function normalizeUrl(input: string) {
 }
 
 export class Sessions {
-  private sessions = new Map<string, { target: string; created: string; probeStatus: number; proxy: Awaited<ReturnType<typeof createSessionProxy>> }>();
+  private sessions = new Map<string, { target: string; created: string; probeStatus: number; proxy: Awaited<ReturnType<typeof createSessionProxy>>; log: Awaited<ReturnType<typeof createSessionLog>> }>();
   private queue: Promise<unknown> = Promise.resolve();
   constructor(private opener: (url: string) => Promise<unknown> = open, private timeout = 10_000) {}
   private serial<T>(action: () => Promise<T>): Promise<T> {
@@ -35,29 +36,41 @@ export class Sessions {
           request.once('error', reject);
         });
       } catch { throw new Error('BACKEND_UNREACHABLE'); }
-      const proxy = await createSessionProxy(target, response.cookies);
-      try { await this.opener(proxy.url); }
-      catch { await proxy.close(); throw new Error('BROWSER_OPEN_FAILED'); }
+      let id: string;
+      let log: Awaited<ReturnType<typeof createSessionLog>>;
+      while (true) {
+        id = randomBytes(4).toString('hex');
+        try { log = await createSessionLog(id); break; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+      }
+      log.write('session.probed', { backend_origin: target.origin, ...describeUrl(target.href), status: response.status });
+      let proxy: Awaited<ReturnType<typeof createSessionProxy>>;
+      try { proxy = await createSessionProxy(target, response.cookies, log.write); }
+      catch (error) { log.write('session.failed', { reason: 'PROXY_START_FAILED' }); await log.close(); throw error; }
+      log.write('session.created', { proxy_url: proxy.url });
+      try { await this.opener(proxy.url); log.write('browser.opened'); }
+      catch { await proxy.close(); log.write('session.closed', { reason: 'BROWSER_OPEN_FAILED' }); await log.close(); throw new Error('BROWSER_OPEN_FAILED'); }
       for (const [id, previous] of this.sessions) {
         if (previous.target === target.href) {
           this.sessions.delete(id);
           await previous.proxy.close();
+          previous.log.write('session.closed', { reason: 'replaced' });
+          await previous.log.close();
         }
       }
-      let id: string;
-      do { id = randomBytes(4).toString('hex'); } while (this.sessions.has(id));
-      this.sessions.set(id, { target: target.href, created: new Date().toISOString(), probeStatus: response.status, proxy });
+      this.sessions.set(id, { target: target.href, created: new Date().toISOString(), probeStatus: response.status, proxy, log });
       return this.status(id);
     });
   }
-  status(id?: string): unknown {
+  async status(id?: string): Promise<unknown> {
     if (id) {
       const session = this.sessions.get(id);
       if (!session) throw new Error('SESSION_NOT_FOUND');
+      await session.log.flush();
       return { session_id: id, backend_url: session.target, proxy_url: session.proxy.url,
-        created_at: session.created, probe_status: session.probeStatus, ...session.proxy.status() };
+        created_at: session.created, probe_status: session.probeStatus, reverse_proxy_log_path: session.log.path, ...session.proxy.status() };
     }
-    return { sessions: [...this.sessions.keys()].map(key => this.status(key)) };
+    return { sessions: await Promise.all([...this.sessions.keys()].map(key => this.status(key))) };
   }
   disconnect(id: string) {
     return this.serial(async () => {
@@ -65,6 +78,8 @@ export class Sessions {
       if (!session) throw new Error('SESSION_NOT_FOUND');
       this.sessions.delete(id);
       await session.proxy.close();
+      session.log.write('session.closed', { reason: 'disconnect' });
+      await session.log.close();
       return { disconnected: id };
     });
   }
@@ -72,7 +87,11 @@ export class Sessions {
     await this.serial(async () => {
       const sessions = [...this.sessions.values()];
       this.sessions.clear();
-      await Promise.all(sessions.map(session => session.proxy.close()));
+      await Promise.all(sessions.map(async session => {
+        await session.proxy.close();
+        session.log.write('session.closed', { reason: 'shutdown' });
+        await session.log.close();
+      }));
     });
   }
 }

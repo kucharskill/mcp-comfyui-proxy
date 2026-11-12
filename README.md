@@ -19,7 +19,7 @@ Opcjonalnie ustaw `COMFY_MCP_PORT`. Serwer i proxy nasłuchują wyłącznie na `
 | Narzędzie | Argumenty | Działanie |
 |---|---|---|
 | `connect` | `url` | GET z limitem 10 s, następnie nowy lokalny reverse proxy na wolnym porcie i otwarcie domyślnej przeglądarki. Zwraca krótkie `session_id` i `proxy_url`. |
-| `status` | opcjonalne `session_id` | Informacje o jednej sesji lub lista wszystkich. Bez wartości cookies i poświadczeń. |
+| `status` | opcjonalne `session_id` | Informacje o jednej sesji lub lista wszystkich, ze ścieżką `reverse_proxy_log_path`. Bez wartości cookies i poświadczeń. |
 | `disconnect` | `session_id` | Zamyka proxy, HTTP i WebSocket, usuwa sesję oraz cookies. Backend działa dalej. |
 
 Przykład: `connect({"url":"http://127.0.0.1:8189/"})`.
@@ -46,6 +46,13 @@ To obsługuje cookies serwerowe. Logowanie wymagające czytania lub ustawiania c
 - `src/mcp.ts`: trzy narzędzia oraz transport HTTP.
 - `src/sessions.ts`: sprawdzenie adresu i cykl życia sesji.
 - `src/proxy.ts`: reverse proxy, WebSocket i magazyn cookies.
+- `src/log.ts`: zwięzły log diagnostyczny sesji.
+
+Logi powstają w katalogu tymczasowym systemu: na Windows `%TEMP%\comfyui-mcp\<session_id>.jsonl`. `status` czeka na zapis oczekujących wpisów i zwraca ścieżkę w `reverse_proxy_log_path`, bez wczytywania treści do kontekstu agenta. `connect` wywołuje wewnętrznie tę samą metodę `status(id)`, dlatego zwraca identyczny zestaw pól. Pliki pozostają po rozłączeniu i restarcie i można je dalej czytać po wcześniej zwróconej ścieżce. Nie przechowujemy historii sesji w pamięci. Są materiałem tymczasowym i można je usuwać po zakończeniu diagnostyki.
+
+Log zawiera cykl życia sesji, otwarcie przeglądarki, zmianę Authorization (bez wartości), rozpoczęcie i wynik POST/PUT/PATCH/DELETE oraz innych żądań zmieniających dane, nawigacje HTML, przekierowania, odpowiedzi ustawiające cookies, błędy HTTP i proxy, przerwane odpowiedzi oraz połączenie/otwarcie/odrzucenie/zamknięcie WebSocket. Dla żądań podaje identyfikator, metodę, ścieżkę, status, czas trwania i obecność cookies, Authorization oraz standardowego nagłówka CSRF. Parametry URL mają zapisane tylko nazwy. Pomijane są treści requestów, wartości cookies, poświadczenia, tokeny, zwykłe udane GET/HEAD i wiadomości WebSocket.
+
+To diagnostyka ruchu widocznego dla proxy. Błędy JavaScript i stan injectingu w stronie wymagają późniejszego mostu z frontem; obecna wersja nie obserwuje ich bezpośrednio.
 
 Kontrole: `npm run check`, `npm test`, `npm run build`.
 

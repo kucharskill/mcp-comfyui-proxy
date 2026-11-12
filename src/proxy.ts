@@ -2,8 +2,9 @@ import { createServer, ServerResponse, type IncomingMessage } from 'node:http';
 import type { Socket } from 'node:net';
 import { createProxyServer } from 'httpxy';
 import { Cookie, CookieJar } from 'tough-cookie';
+import { describeUrl, type LogEvent } from './log.js';
 
-export async function createSessionProxy(target: URL, initialCookies: string[] = []) {
+export async function createSessionProxy(target: URL, initialCookies: string[] = [], log: LogEvent = () => {}) {
   const jar = new CookieJar();
   const sockets = new Set<Socket>();
   const upstreamSockets = new Set<Socket>();
@@ -12,6 +13,14 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
   let lastError: string | null = null;
   let localUrl = '';
   let authorization: string | undefined;
+  const contexts = new WeakMap<IncomingMessage, { id: number; started: number; important: boolean; setCookies: number }>();
+  const details = (req: IncomingMessage) => ({
+    request_id: contexts.get(req)?.id,
+    method: req.method, ...describeUrl(req.url ?? '/'),
+    authorization_present: Boolean(req.headers.authorization),
+    cookie_present: Boolean(req.headers.cookie),
+    csrf_header_present: Boolean(req.headers['x-csrf-token'] || req.headers['x-xsrf-token']),
+  });
   const capture = (cookies: string[], url: string) => {
     for (const cookie of cookies) jar.setCookieSync(cookie, url, { ignoreError: true });
   };
@@ -34,8 +43,12 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
   };
   const prepare = (req: IncomingMessage) => {
     requests++;
+    contexts.set(req, { id: requests, started: Date.now(), important: !['GET', 'HEAD'].includes(req.method ?? '') || Boolean(req.headers.accept?.includes('text/html')), setCookies: 0 });
     lastActivity = new Date().toISOString();
-    if (req.headers.authorization) authorization = req.headers.authorization;
+    if (req.headers.authorization && req.headers.authorization !== authorization) {
+      authorization = req.headers.authorization;
+      log('authorization.updated', { request_id: requests });
+    }
     delete req.headers.cookie;
     Object.assign(req.headers, requestHeaders(upstreamUrl(req)));
     for (const name of ['origin', 'referer'] as const) {
@@ -58,13 +71,19 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
       socket.once('close', () => upstreamSockets.delete(socket));
     });
     const captureResponse = (response: IncomingMessage) => {
+      log(response.statusCode === 101 ? 'ws.open' : 'ws.rejected', { ...details(req), status: response.statusCode });
       capture(response.headers['set-cookie'] ?? [], upstreamUrl(req));
       delete response.headers['set-cookie'];
     };
     outgoing.on('upgrade', captureResponse);
+    outgoing.on('upgrade', (_response, socket) => {
+      socket.once('close', hadError => log('ws.closed', { ...details(req), had_error: hadError }));
+    });
     outgoing.on('response', captureResponse);
   });
   proxy.on('proxyRes', (response, req) => {
+    const context = contexts.get(req);
+    if (context) context.setCookies = response.headers['set-cookie']?.length ?? 0;
     capture(response.headers['set-cookie'] ?? [], upstreamUrl(req));
     delete response.headers['set-cookie'];
     const location = response.headers.location;
@@ -79,16 +98,28 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
     }
     lastError = null;
   });
-  proxy.on('error', (_error, _req, response) => {
+  proxy.on('error', (error, req, response) => {
     lastError = 'UPSTREAM_REQUEST_FAILED';
+    const code = (error as NodeJS.ErrnoException).code;
+    log('upstream.error', { ...(req ? details(req) : {}), code: code && /^[A-Z0-9_]+$/.test(code) ? code : 'UPSTREAM_REQUEST_FAILED' });
     if (response instanceof ServerResponse) {
       if (!response.headersSent) response.writeHead(502);
       response.end('Upstream request failed');
     } else response?.destroy();
   });
   const server = createServer((req, res) => {
-    if (!allowed(req)) { res.writeHead(403).end(); return; }
+    if (!allowed(req)) { log('http.blocked', { ...details(req), status: 403 }); res.writeHead(403).end(); return; }
     prepare(req);
+    const context = contexts.get(req)!;
+    if (context.important) log('http.start', details(req));
+    res.once('finish', () => {
+      if (context.important || res.statusCode >= 300 || context.setCookies) {
+        log('http.end', { ...details(req), status: res.statusCode, duration_ms: Date.now() - context.started, set_cookie_count: context.setCookies });
+      }
+    });
+    res.once('close', () => {
+      if (!res.writableFinished) log('http.aborted', { ...details(req), duration_ms: Date.now() - context.started });
+    });
     void proxy.web(req, res).catch(() => {
       if (!res.headersSent) res.writeHead(502);
       res.end('Upstream request failed');
@@ -99,8 +130,9 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
     socket.once('close', () => sockets.delete(socket));
   });
   server.on('upgrade', (req, socket, head) => {
-    if (!allowed(req)) { socket.destroy(); return; }
+    if (!allowed(req)) { log('ws.blocked', details(req)); socket.destroy(); return; }
     prepare(req);
+    log('ws.connect', details(req));
     void proxy.ws(req, socket as Socket, {}, head).catch(() => { socket.destroy(); });
   });
   await new Promise<void>((resolve, reject) => {
