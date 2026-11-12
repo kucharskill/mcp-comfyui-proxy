@@ -33,7 +33,7 @@ const graph = { nodes: [{ id: 1, type: 'TestNode', pos: [11, 22], widgets_values
 
 test('file-only workflow tools route across pages and sessions and preserve workflow metadata', async t => {
   const upstream = createServer((_req, res) => res.end('ok'));
-  const sessions = new Sessions(async () => {});
+  const sessions = new Sessions(async () => {}, 10_000, null);
   const app = await startMcp(0, sessions);
   const client = new Client({ name: 'workflow-test', version: '1' });
   const dir = await mkdtemp(join(tmpdir(), 'comfy-workflow-test-'));

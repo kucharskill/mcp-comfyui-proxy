@@ -28,6 +28,8 @@ Przykład: `connect({"url":"http://127.0.0.1:8189/"})`.
 
 Każda odpowiedź HTTP, także 401, 403 i przekierowanie do logowania, potwierdza osiągalność. Sprawdzenie nie śledzi przekierowań i nie próbuje rozpoznawać ComfyUI. Błąd sieci, TLS lub timeout zwraca `BACKEND_UNREACHABLE`, bez tworzenia proxy.
 
+Pierwszy pomyślnie użyty port proxy staje się preferencją dla pary host + port backendu (domyślnie 80 dla HTTP i 443 dla HTTPS). Lista jest zapisywana w `%TEMP%\comfyui-mcp\proxy-ports.json` i odczytywana po restarcie procesu. Ścieżka backendu nie zmienia preferencji. Node próbuje od razu otworzyć nasłuch na preferowanym porcie. Jeśli jest zajęty lub niedostępny, system wybiera wolny port zastępczy. Port zastępczy nie nadpisuje pierwszej preferencji; gdy preferowany znów będzie wolny, kolejne połączenie go wykorzysta. Rzeczywisty adres zawsze zwracają `connect` i `status`. Zajęty port pozostawiamy jego dotychczasowemu procesowi. Usunięcie pliku tymczasowego resetuje zapisane preferencje. Błędy odczytu lub zapisu preferencji trafiają do logu i nie blokują połączenia.
+
 Ponowny `connect` dla tego samego znormalizowanego URL tworzy nową sesję na innym porcie i usuwa poprzednią po udanym uruchomieniu proxy oraz przeglądarki. Błąd sprawdzenia lub otwarcia przeglądarki zachowuje poprzednią sesję. Stare i nieznane ID zwracają `SESSION_NOT_FOUND`. Nie ma historii wygasłych sesji. Operacje tworzenia i zamykania są kolejkowane. Klienci MCP współdzielą rejestr w jednym procesie. Restart procesu usuwa sesje.
 
 ## Proxy i cookies
@@ -74,6 +76,7 @@ Wymagane `file` oznacza bezwzględną lokalną ścieżkę. Odczyt z eksportem za
 - `src/browser.ts`: połączenia stron, lista zakładek i kierowanie poleceń.
 - `src/workflow.ts`: format grafu oraz lokalne pliki wejścia/wyjścia.
 - `src/log.ts`: zwięzły log diagnostyczny sesji.
+- `src/ports.ts`: zapamiętywanie pierwszego portu proxy dla backendu.
 
 Logi powstają w katalogu tymczasowym systemu: na Windows `%TEMP%\comfyui-mcp\<session_id>.jsonl`. `status` czeka na zapis oczekujących wpisów i zwraca ścieżkę w `reverse_proxy_log_path`, bez wczytywania treści do kontekstu agenta. `connect` wywołuje wewnętrznie tę samą metodę `status(id)`, dlatego zwraca identyczny zestaw pól. Pliki pozostają po rozłączeniu i restarcie i można je dalej czytać po wcześniej zwróconej ścieżce. Nie przechowujemy historii sesji w pamięci. Są materiałem tymczasowym i można je usuwać po zakończeniu diagnostyki.
 

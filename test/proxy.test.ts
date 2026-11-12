@@ -28,7 +28,7 @@ test('connect probes first, accepts auth pages, replaces and forgets sessions', 
   const upstream = createServer((_req, res) => { res.writeHead(401, { 'set-cookie': 'login=secret; HttpOnly; Path=/' }).end('login'); });
   const url = await listen(upstream);
   const opened: string[] = [];
-  const sessions = new Sessions(async url => { opened.push(url); }, 150);
+  const sessions = new Sessions(async url => { opened.push(url); }, 150, null);
   t.after(async () => { await sessions.close(); await stop(upstream); });
   const first = await sessions.connect(url) as Status;
   assert.equal(first.probe_status, 401);
@@ -51,7 +51,7 @@ test('connect probes first, accepts auth pages, replaces and forgets sessions', 
 test('timeout and browser launch failure do not leave sessions', async t => {
   const hanging = createServer(() => {});
   const url = await listen(hanging);
-  const sessions = new Sessions(async () => { throw Error('no browser'); }, 60);
+  const sessions = new Sessions(async () => { throw Error('no browser'); }, 60, null);
   t.after(async () => { await sessions.close(); await stop(hanging); });
   await assert.rejects(sessions.connect(url), /BACKEND_UNREACHABLE/);
   assert.deepEqual(await sessions.status(), { sessions: [] });
@@ -125,7 +125,7 @@ test('HTTP streams bodies, cookies and authorization stay isolated, WS closes', 
 test('redirect probe does not follow login; backend failure becomes 502', async t => {
   const upstream = createServer((_req, res) => res.writeHead(302, { location: 'https://login.invalid/' }).end());
   const url = await listen(upstream);
-  const sessions = new Sessions(async () => {});
+  const sessions = new Sessions(async () => {}, 10_000, null);
   t.after(async () => { await sessions.close(); await stop(upstream); });
   const session = await sessions.connect(url) as Status;
   assert.equal(session.probe_status, 302);
@@ -154,7 +154,7 @@ test('secure HttpOnly cookies are retained for HTTPS requests only', async t => 
 test('MCP HTTP exposes connect, status, disconnect with shared status including log path', async t => {
   const upstream = createServer((_req, res) => res.end('ok'));
   const url = await listen(upstream);
-  const app = await startMcp(0, new Sessions(async () => {}));
+  const app = await startMcp(0, new Sessions(async () => {}, 10_000, null));
   const client = new Client({ name: 'test', version: '1' });
   const other = new Client({ name: 'other', version: '1' });
   t.after(async () => { await client.close(); await other.close(); await app.close(); await stop(upstream); });
@@ -181,7 +181,7 @@ test('session logs record useful failures and writes without bodies, tokens or G
   });
   const url = await listen(upstream);
   const wss = new WebSocketServer({ server: upstream });
-  const sessions = new Sessions(async () => {});
+  const sessions = new Sessions(async () => {}, 10_000, null);
   t.after(async () => { await sessions.close(); wss.close(); await stop(upstream); });
   const session = await sessions.connect(url) as Status;
   await fetch(session.proxy_url + 'assets/script.js');
@@ -239,7 +239,7 @@ test('untrusted HTTPS supports probing, Basic Auth, secure cookies and WSS', asy
     if (req.headers.authorization !== credentials) { socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); return; }
     wss.handleUpgrade(req, socket, head, ws => ws.send(req.headers.cookie ?? 'missing cookie'));
   });
-  const sessions = new Sessions(async () => {});
+  const sessions = new Sessions(async () => {}, 10_000, null);
   t.after(async () => { await sessions.close(); wss.close(); await stop(upstream); });
   // The ordinary validating client still rejects this certificate.
   await assert.rejects(fetch(url));

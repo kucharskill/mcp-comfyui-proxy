@@ -6,7 +6,7 @@ import { describeUrl, type LogEvent } from './log.js';
 import { attachInjection, scriptPath, serveScript } from './inject.js';
 import { BrowserBridge, bridgePath } from './browser.js';
 
-export async function createSessionProxy(target: URL, initialCookies: string[] = [], log: LogEvent = () => {}) {
+export async function createSessionProxy(target: URL, initialCookies: string[] = [], log: LogEvent = () => {}, preferredPort?: number) {
   const jar = new CookieJar();
   const browser = new BrowserBridge(log);
   const sockets = new Set<Socket>();
@@ -147,11 +147,17 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
     log('ws.connect', details(req));
     void proxy.ws(req, socket as Socket, {}, head).catch(() => { socket.destroy(); });
   });
-  try {
-    await new Promise<void>((resolve, reject) => {
+  const listen = (port: number) => new Promise<void>((resolve, reject) => {
       server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
+      server.listen(port, '127.0.0.1', () => { server.removeListener('error', reject); resolve(); });
+  });
+  try {
+    try { await listen(preferredPort ?? 0); }
+    catch (error) {
+      if (!preferredPort || !['EADDRINUSE', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      log('proxy.preferred_port_unavailable', { port: preferredPort });
+      await listen(0);
+    }
   } catch (error) { browser.close(); throw error; }
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('PROXY_LISTEN_FAILED');

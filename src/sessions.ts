@@ -4,6 +4,7 @@ import { get as httpsGet } from 'node:https';
 import open from 'open';
 import { createSessionProxy } from './proxy.js';
 import { createSessionLog, describeUrl } from './log.js';
+import { PortPreferences, portPreferencesFile } from './ports.js';
 
 export function normalizeUrl(input: string) {
   const url = new URL(input);
@@ -16,7 +17,10 @@ export function normalizeUrl(input: string) {
 export class Sessions {
   private sessions = new Map<string, { target: string; created: string; probeStatus: number; proxy: Awaited<ReturnType<typeof createSessionProxy>>; log: Awaited<ReturnType<typeof createSessionLog>> }>();
   private queue: Promise<unknown> = Promise.resolve();
-  constructor(private opener: (url: string) => Promise<unknown> = open, private timeout = 10_000) {}
+  private ports: PortPreferences;
+  constructor(private opener: (url: string) => Promise<unknown> = open, private timeout = 10_000, preferencesFile: string | null = portPreferencesFile) {
+    this.ports = new PortPreferences(preferencesFile);
+  }
   private serial<T>(action: () => Promise<T>): Promise<T> {
     const result = this.queue.then(action);
     this.queue = result.then(() => undefined, () => undefined);
@@ -44,12 +48,17 @@ export class Sessions {
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
       }
       log.write('session.probed', { backend_origin: target.origin, ...describeUrl(target.href), status: response.status });
+      let preferredPort: number | undefined;
+      try { preferredPort = await this.ports.get(target); }
+      catch { log.write('proxy.port_preference_error', { operation: 'read' }); }
       let proxy: Awaited<ReturnType<typeof createSessionProxy>>;
-      try { proxy = await createSessionProxy(target, response.cookies, log.write); }
+      try { proxy = await createSessionProxy(target, response.cookies, log.write, preferredPort); }
       catch (error) { log.write('session.failed', { reason: 'PROXY_START_FAILED' }); await log.close(); throw error; }
       log.write('session.created', { proxy_url: proxy.url });
       try { await this.opener(proxy.url); log.write('browser.opened'); }
       catch { await proxy.close(); log.write('session.closed', { reason: 'BROWSER_OPEN_FAILED' }); await log.close(); throw new Error('BROWSER_OPEN_FAILED'); }
+      try { await this.ports.remember(target, Number(new URL(proxy.url).port)); }
+      catch { log.write('proxy.port_preference_error', { operation: 'write' }); }
       for (const [id, previous] of this.sessions) {
         if (previous.target === target.href) {
           this.sessions.delete(id);
