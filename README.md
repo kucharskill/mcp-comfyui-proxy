@@ -30,11 +30,13 @@ Ponowny `connect` dla tego samego znormalizowanego URL tworzy nową sesję na in
 
 ## Proxy i cookies
 
-`httpxy` strumieniuje HTTP i WebSocket, w tym uploady, pliki binarne i odpowiedzi Range. HTTPS backendu jest weryfikowane, lokalny adres pozostaje HTTP. Przekierowania do tej samej bazy backendu są przepisywane na adres proxy. Przekierowania do zewnętrznego logowania pozostają zewnętrzne.
+`httpxy` strumieniuje HTTP i WebSocket, w tym uploady, pliki binarne i odpowiedzi Range. HTTPS backendu jest szyfrowane, ale certyfikat nie jest weryfikowany (także podczas sprawdzania adresu i handshake WSS). Certyfikaty samopodpisane, wygasłe i z inną nazwą hosta są akceptowane. Ustawienie dotyczy tylko połączeń naszego proxy, bez zmiany globalnej konfiguracji TLS. Lokalny adres pozostaje HTTP. Przekierowania do tej samej bazy backendu są przepisywane na adres proxy. Przekierowania do zewnętrznego logowania pozostają zewnętrzne.
 
 Każda sesja ma własny pamięciowy `tough-cookie` CookieJar. Zdarzenia odpowiedzi HTTP i handshake WebSocket zbierają `Set-Cookie`, także HttpOnly, Secure, wygasanie i usuwanie. Proxy dokłada właściwe cookies do kolejnych requestów. `requestHeaders(url)` jest wewnętrznym punktem wykorzystania tego samego magazynu przez przyszłe operacje MCP na zasobach, ograniczonym do originu sesji.
 
 Cookies upstreamu nie są zapisywane w przeglądarce. Obce cookies localhost nie są przekazywane do backendu. Dzięki temu różne porty localhost nie mieszają sesji. Nagłówki Authorization są przekazywane w bieżącym żądaniu, ale nie są zapamiętywane ani zwracane przez status.
+
+Basic Auth: odpowiedź `401` i `WWW-Authenticate` przechodzą do przeglądarki, która może wyświetlić standardowe okno logowania. Kolejne żądania z jej nagłówkiem `Authorization: Basic ...` są przekazywane do backendu, także przy handshake WebSocket. Niezależne przyszłe żądania MCP nie otrzymają automatycznie tych poświadczeń, ponieważ zbieramy tylko cookies.
 
 To obsługuje cookies serwerowe. Logowanie wymagające czytania lub ustawiania cookies przez JS, OAuth, captcha, bezwzględne adresy w HTML i wymagania secure context mogą wymagać dalszej integracji. Nie ma jeszcze injectingu, mostu przeglądarki, heartbeat ani operacji na grafach. Status potwierdza istnienie proxy, nie obecność otwartej karty. Nie ma automatycznego wykrywania zamknięcia przeglądarki.
 
@@ -46,3 +48,5 @@ To obsługuje cookies serwerowe. Logowanie wymagające czytania lub ustawiania c
 - `src/proxy.ts`: reverse proxy, WebSocket i magazyn cookies.
 
 Kontrole: `npm run check`, `npm test`, `npm run build`.
+
+`test/fixtures/backend-key.pem` i `backend-cert.pem` są publicznymi danymi testowymi, wyłącznie do lokalnego testu niezaufanego HTTPS/WSS i Basic Auth.

@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { get as httpGet } from 'node:http';
+import { get as httpsGet } from 'node:https';
 import open from 'open';
 import { createSessionProxy } from './proxy.js';
 
@@ -22,12 +24,18 @@ export class Sessions {
   connect(input: string) {
     return this.serial(async () => {
       const target = normalizeUrl(input);
-      let response: Response;
+      let response: { status: number; cookies: string[] };
       try {
-        response = await fetch(target, { redirect: 'manual', signal: AbortSignal.timeout(this.timeout) });
-        await response.body?.cancel();
+        response = await new Promise((resolve, reject) => {
+          const get = target.protocol === 'https:' ? httpsGet : httpGet;
+          const request = get(target, { rejectUnauthorized: false, agent: false, signal: AbortSignal.timeout(this.timeout) }, incoming => {
+            resolve({ status: incoming.statusCode!, cookies: incoming.headers['set-cookie'] ?? [] });
+            incoming.destroy();
+          });
+          request.once('error', reject);
+        });
       } catch { throw new Error('BACKEND_UNREACHABLE'); }
-      const proxy = await createSessionProxy(target, response.headers.getSetCookie());
+      const proxy = await createSessionProxy(target, response.cookies);
       try { await this.opener(proxy.url); }
       catch { await proxy.close(); throw new Error('BROWSER_OPEN_FAILED'); }
       for (const [id, previous] of this.sessions) {

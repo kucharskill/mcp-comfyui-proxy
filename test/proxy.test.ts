@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { readFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { WebSocket, WebSocketServer } from 'ws';
 import { Sessions } from '../src/sessions.js';
@@ -150,4 +152,50 @@ test('MCP HTTP exposes exactly connect, status, disconnect shared between client
   assert(!connected.isError);
   const status = await other.callTool({ name: 'status', arguments: {} });
   assert.match(JSON.stringify(status), /session_id/);
+});
+
+test('untrusted HTTPS supports probing, Basic Auth, secure cookies and WSS', async t => {
+  // Public test-only key; self-signed certificate deliberately has the wrong hostname.
+  const credentials = 'Basic ' + Buffer.from('test-user:test-password').toString('base64');
+  const challenge = 'Basic realm="comfy-test", charset="UTF-8"';
+  const upstream = createHttpsServer({
+    key: readFileSync(new URL('fixtures/backend-key.pem', import.meta.url)),
+    cert: readFileSync(new URL('fixtures/backend-cert.pem', import.meta.url)),
+  }, (req, res) => {
+    if (req.headers.authorization !== credentials) {
+      res.writeHead(401, { 'www-authenticate': challenge }).end('login');
+      return;
+    }
+    if (req.url === '/login') res.setHeader('set-cookie', 'sid=secret; HttpOnly; Secure; Path=/');
+    res.end(req.headers.cookie ?? 'authenticated');
+  });
+  const url = (await listen(upstream)).replace('http:', 'https:');
+  const wss = new WebSocketServer({ noServer: true });
+  upstream.on('upgrade', (req, socket, head) => {
+    if (req.headers.authorization !== credentials) { socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); return; }
+    wss.handleUpgrade(req, socket, head, ws => ws.send(req.headers.cookie ?? 'missing cookie'));
+  });
+  const sessions = new Sessions(async () => {});
+  t.after(async () => { await sessions.close(); wss.close(); await stop(upstream); });
+  // The ordinary validating client still rejects this certificate.
+  await assert.rejects(fetch(url));
+  const session = await sessions.connect(url) as Status;
+  assert.equal(session.probe_status, 401);
+  const unauthorized = await fetch(session.proxy_url);
+  assert.equal(unauthorized.status, 401);
+  assert.equal(unauthorized.headers.get('www-authenticate'), challenge);
+  const login = await fetch(session.proxy_url + 'login', { headers: { authorization: credentials } });
+  assert.equal(login.status, 200);
+  assert.equal(login.headers.get('set-cookie'), null);
+  const authenticated = await fetch(session.proxy_url, { headers: { authorization: credentials } });
+  assert.equal(await authenticated.text(), 'sid=secret');
+  // Browser credentials pass through per request; the proxy does not remember them.
+  assert.equal((await fetch(session.proxy_url)).status, 401);
+  const ws = new WebSocket(session.proxy_url.replace('http:', 'ws:') + 'ws', { headers: { authorization: credentials } });
+  const first = once(ws, 'message');
+  await once(ws, 'open');
+  assert.equal(String((await first)[0]), 'sid=secret');
+  ws.close(); await once(ws, 'close');
+  const status = JSON.stringify(sessions.status());
+  assert(!status.includes('secret') && !status.includes(credentials));
 });

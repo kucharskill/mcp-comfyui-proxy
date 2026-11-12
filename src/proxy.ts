@@ -42,7 +42,7 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
       }
     }
   };
-  const proxy = createProxyServer({ target, changeOrigin: true, secure: true, proxyTimeout: 30_000, upgradeTimeout: 10_000 });
+  const proxy = createProxyServer({ target, changeOrigin: true, secure: false, proxyTimeout: 30_000, upgradeTimeout: 10_000 });
   proxy.on('proxyReq', (outgoing) => {
     outgoing.on('socket', (socket) => {
       upstreamSockets.add(socket);
