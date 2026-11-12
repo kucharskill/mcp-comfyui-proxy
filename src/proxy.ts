@@ -3,6 +3,7 @@ import type { Socket } from 'node:net';
 import { createProxyServer } from 'httpxy';
 import { Cookie, CookieJar } from 'tough-cookie';
 import { describeUrl, type LogEvent } from './log.js';
+import { attachInjection, scriptPath, serveScript } from './inject.js';
 
 export async function createSessionProxy(target: URL, initialCookies: string[] = [], log: LogEvent = () => {}) {
   const jar = new CookieJar();
@@ -98,6 +99,7 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
     }
     lastError = null;
   });
+  attachInjection(proxy, log);
   proxy.on('error', (error, req, response) => {
     lastError = 'UPSTREAM_REQUEST_FAILED';
     const code = (error as NodeJS.ErrnoException).code;
@@ -120,6 +122,10 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
     res.once('close', () => {
       if (!res.writableFinished) log('http.aborted', { ...details(req), duration_ms: Date.now() - context.started });
     });
+    if (new URL(req.url ?? '/', localUrl).pathname === scriptPath) {
+      void serveScript(req, res, log);
+      return;
+    }
     void proxy.web(req, res).catch(() => {
       if (!res.headersSent) res.writeHead(502);
       res.end('Upstream request failed');

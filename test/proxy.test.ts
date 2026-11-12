@@ -5,11 +5,13 @@ import { createServer as createHttpsServer } from 'node:https';
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { once } from 'node:events';
+import { gzipSync, deflateSync, brotliCompressSync } from 'node:zlib';
 import { WebSocket, WebSocketServer } from 'ws';
 import { Sessions } from '../src/sessions.js';
 import { createSessionProxy } from '../src/proxy.js';
 import { startMcp } from '../src/mcp.js';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { scriptPath } from '../src/inject.js';
 
 type Status = { session_id: string; proxy_url: string; probe_status: number; cookie_count: number; reverse_proxy_log_path: string };
 async function listen(server: Server) {
@@ -262,4 +264,69 @@ test('untrusted HTTPS supports probing, Basic Auth, secure cookies and WSS', asy
   const replacement = await sessions.connect(url) as Status;
   assert.equal((await fetch(replacement.proxy_url)).status, 401);
   await assert.rejects(sessions.status(session.session_id), /SESSION_NOT_FOUND/);
+});
+
+test('injects only HTML, decompresses with library and serves local no-cache script', async t => {
+  const html = '<!doctype html><html><head><title>ComfyUI</title></head><body>Żółć</body></html>';
+  const encodings = { gzip: gzipSync, deflate: deflateSync, br: brotliCompressSync };
+  const requested: string[] = [];
+  const upstream = createServer((req, res) => {
+    requested.push(req.url ?? '/');
+    const codec = req.url?.slice(1) as keyof typeof encodings;
+    if (encodings[codec]) {
+      const data = encodings[codec](Buffer.from(html));
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-encoding': codec, 'content-length': data.length,
+        'content-security-policy': "script-src 'self'", etag: 'old', 'set-cookie': 'sid=secret; HttpOnly; Path=/' });
+      res.end(data); return;
+    }
+    if (req.url === '/fragment') { res.setHeader('content-type', 'text/html'); res.end('<div>fragment</div>'); return; }
+    if (req.url === '/latin') { res.setHeader('content-type', 'text/html; charset=iso-8859-1'); res.end('<body>original</body>'); return; }
+    res.setHeader('content-type', 'application/json'); res.end('{"ok":true}');
+  });
+  const url = await listen(upstream);
+  const events: string[] = [];
+  const proxy = await createSessionProxy(new URL(url), [], event => { events.push(event); });
+  t.after(async () => { await proxy.close(); await stop(upstream); });
+  for (const codec of Object.keys(encodings)) {
+    const response = await fetch(proxy.url + codec);
+    const body = await response.text();
+    assert.match(body, /Żółć/);
+    assert(body.includes(`<script type="module" src="${scriptPath}"></script></body>`));
+    assert.equal(response.headers.get('content-encoding'), null);
+    assert.equal(Number(response.headers.get('content-length')), Buffer.byteLength(body));
+    assert.equal(response.headers.get('etag'), null);
+    assert.equal(response.headers.get('set-cookie'), null);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('content-security-policy'), "script-src 'self'");
+  }
+  assert.match(proxy.requestHeaders().cookie, /sid=secret/);
+  const script = await fetch(new URL(scriptPath, proxy.url));
+  assert.equal(script.status, 200);
+  assert.equal(script.headers.get('cache-control'), 'no-store');
+  assert.match(await script.text(), /console.log\('\[ComfyUI MCP\] Injected script loaded'\)/);
+  assert(!requested.includes(scriptPath));
+  const head = await fetch(new URL(scriptPath, proxy.url), { method: 'HEAD' });
+  assert.equal(head.status, 200); assert.equal(await head.text(), '');
+  assert.equal((await fetch(new URL(scriptPath, proxy.url), { method: 'POST' })).status, 405);
+  assert.equal(await (await fetch(proxy.url + 'json')).text(), '{"ok":true}');
+  assert.equal(await (await fetch(proxy.url + 'latin')).text(), '<body>original</body>');
+  assert((await (await fetch(proxy.url + 'fragment')).text()).endsWith('</script>'));
+  assert(events.includes('html.injected') && events.includes('inject.script_served') && events.includes('inject.skipped'));
+});
+
+test('binary responses still stream before upstream completes', { timeout: 2000 }, async t => {
+  let finish = () => {};
+  const upstream = createServer((_req, res) => {
+    res.setHeader('content-type', 'application/octet-stream');
+    res.write(Buffer.from([0, 255]));
+    finish = () => res.end(Buffer.from([1, 127]));
+  });
+  const proxy = await createSessionProxy(new URL(await listen(upstream)));
+  t.after(async () => { finish(); await proxy.close(); await stop(upstream); });
+  const response = await fetch(proxy.url);
+  const reader = response.body!.getReader();
+  assert.deepEqual([...(await reader.read()).value!], [0, 255]);
+  finish();
+  assert.deepEqual([...(await reader.read()).value!], [1, 127]);
+  assert.equal((await reader.read()).done, true);
 });

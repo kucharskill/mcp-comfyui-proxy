@@ -1,0 +1,60 @@
+import { readFile } from 'node:fs/promises';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { createProxyServer } from 'httpxy';
+import { responseInterceptor } from 'http-proxy-middleware';
+import { describeUrl, type LogEvent } from './log.js';
+
+export const scriptPath = '/_comfy_mcp/bridge.js';
+const scriptFile = new URL('../extension/bridge.js', import.meta.url);
+
+export async function serveScript(req: IncomingMessage, res: ServerResponse, log: LogEvent) {
+  if (!['GET', 'HEAD'].includes(req.method ?? '')) { res.writeHead(405, { Allow: 'GET, HEAD' }).end(); return; }
+  try {
+    const source = await readFile(scriptFile);
+    res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': source.length });
+    res.end(req.method === 'HEAD' ? undefined : source);
+    log('inject.script_served');
+  } catch {
+    log('inject.script_error');
+    res.writeHead(500).end('Script unavailable');
+  }
+}
+
+export function attachInjection(proxy: ReturnType<typeof createProxyServer>, log: LogEvent) {
+  const intercepted = new WeakSet<IncomingMessage>();
+  // proxyReq exposes this request's options. Select interception after seeing headers,
+  // before httpxy's response handler runs; non-HTML responses keep normal streaming.
+  proxy.on('proxyReq', (outgoing, req, _res, options) => {
+    if (req.headers.accept?.includes('text/html')) {
+      outgoing.removeHeader('if-none-match');
+      outgoing.removeHeader('if-modified-since');
+    }
+    outgoing.prependOnceListener('response', response => {
+      const type = response.headers['content-type'] ?? '';
+      if (req.method !== 'GET' || response.statusCode !== 200 || !/^text\/html\b/i.test(type)) return;
+      if (/charset\s*=\s*['"]?(?!utf-?8\b|us-ascii\b)[\w-]+/i.test(type)) {
+        log('inject.skipped', { ...describeUrl(req.url ?? '/'), reason: 'UNSUPPORTED_CHARSET' });
+        return;
+      }
+      options.selfHandleResponse = true;
+      intercepted.add(response);
+    });
+  });
+  const intercept = responseInterceptor(async (buffer, response, req, res) => {
+    const html = buffer.toString('utf8');
+    const tag = `<script type="module" src="${scriptPath}"></script>`;
+    const end = html.toLowerCase().lastIndexOf('</body>');
+    const result = end < 0 ? html + tag : html.slice(0, end) + tag + html.slice(end);
+    for (const header of ['etag', 'last-modified', 'accept-ranges', 'content-md5', 'digest', 'content-digest', 'repr-digest']) res.removeHeader(header);
+    res.setHeader('cache-control', 'no-store');
+    log('html.injected', { ...describeUrl(req.url ?? '/'), csp_present: Boolean(response.headers['content-security-policy'] || /http-equiv\s*=\s*["']content-security-policy["']/i.test(html)) });
+    return result;
+  });
+  proxy.on('proxyRes', (response, req, res) => {
+    if (intercepted.has(response)) void intercept(response, req, res).catch(() => {
+      log('inject.error', describeUrl(req.url ?? '/'));
+      if (!res.headersSent) res.writeHead(502);
+      res.end('HTML injection failed');
+    });
+  });
+}

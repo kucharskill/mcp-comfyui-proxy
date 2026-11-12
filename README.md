@@ -38,7 +38,17 @@ Cookies upstreamu nie są zapisywane w przeglądarce. Obce cookies localhost nie
 
 Basic Auth: odpowiedź `401` i `WWW-Authenticate` przechodzą do przeglądarki, która może wyświetlić standardowe okno logowania. Po pierwszym żądaniu z `Authorization: Basic ...` proxy zapamiętuje poświadczenia. Przyszłe operacje MCP na zasobach mają otrzymywać cookies oraz Authorization przez wewnętrzne `requestHeaders(url)`, które dopuszcza wyłącznie origin backendu sesji. Nie ma jeszcze publicznego narzędzia MCP do takich requestów.
 
-To obsługuje cookies serwerowe. Logowanie wymagające czytania lub ustawiania cookies przez JS, OAuth, captcha, bezwzględne adresy w HTML i wymagania secure context mogą wymagać dalszej integracji. Nie ma jeszcze injectingu, mostu przeglądarki, heartbeat ani operacji na grafach. Status potwierdza istnienie proxy, nie obecność otwartej karty. Nie ma automatycznego wykrywania zamknięcia przeglądarki.
+To obsługuje cookies serwerowe. Logowanie wymagające czytania lub ustawiania cookies przez JS, OAuth, captcha, bezwzględne adresy w HTML i wymagania secure context mogą wymagać dalszej integracji. Nie ma jeszcze mostu przeglądarki, heartbeat ani operacji na grafach. Status potwierdza istnienie proxy, nie obecność otwartej karty. Nie ma automatycznego wykrywania zamknięcia przeglądarki.
+
+## Injecting
+
+Proxy dodaje do odpowiedzi GET 200 typu `text/html` znacznik `<script type="module" src="/_comfy_mcp/bridge.js"></script>` przed końcem body (lub na końcu dokumentu, gdy nie ma tego znacznika). Ścieżkę obsługuje lokalnie to samo proxy. Skrypt ma na razie wyłącznie `console.log('[ComfyUI MCP] Injected script loaded')` i nie zmienia aplikacji ani grafu.
+
+`responseInterceptor` z `http-proxy-middleware` rozpakowuje skompresowany HTML i przelicza długość odpowiedzi. Tylko wybrane odpowiedzi HTML są buforowane; pliki, filmy, API i WebSocket zachowują normalne strumieniowanie. HTML w kodowaniu innym niż UTF-8/ASCII jest pomijany. Usuwamy nieaktualne walidatory zmodyfikowanego HTML. HTML i skrypt otrzymują `Cache-Control: no-store`; nawigacje HTML nie wysyłają warunków do starego cache backendu.
+
+Źródło skryptu to `extension/bridge.js`; `npm run build` kopiuje je do `dist/extension/bridge.js`, skąd Node czyta je przy każdym żądaniu. Po edycji źródeł wykonaj build i odśwież kartę. Zmiana samego pliku JS nie wymaga restartu Node po buildzie.
+
+CSP pozostaje bez zmian. Polityka dopuszczająca skrypty z tego samego originu pozwala na wczytanie skryptu; bardziej restrykcyjne CSP może go zablokować. Log rozróżnia `html.injected` (z informacją o obecności CSP), `inject.script_served`, `inject.skipped` oraz `inject.error`. Samo pobranie skryptu nie jest jeszcze dowodem wykonania; na tym etapie potwierdzamy je komunikatem w konsoli przeglądarki.
 
 ## Kod
 
@@ -46,6 +56,7 @@ To obsługuje cookies serwerowe. Logowanie wymagające czytania lub ustawiania c
 - `src/mcp.ts`: trzy narzędzia oraz transport HTTP.
 - `src/sessions.ts`: sprawdzenie adresu i cykl życia sesji.
 - `src/proxy.ts`: reverse proxy, WebSocket i magazyn cookies.
+- `src/inject.ts`: dodawanie znacznika do HTML i serwowanie skryptu.
 - `src/log.ts`: zwięzły log diagnostyczny sesji.
 
 Logi powstają w katalogu tymczasowym systemu: na Windows `%TEMP%\comfyui-mcp\<session_id>.jsonl`. `status` czeka na zapis oczekujących wpisów i zwraca ścieżkę w `reverse_proxy_log_path`, bez wczytywania treści do kontekstu agenta. `connect` wywołuje wewnętrznie tę samą metodę `status(id)`, dlatego zwraca identyczny zestaw pól. Pliki pozostają po rozłączeniu i restarcie i można je dalej czytać po wcześniej zwróconej ścieżce. Nie przechowujemy historii sesji w pamięci. Są materiałem tymczasowym i można je usuwać po zakończeniu diagnostyki.

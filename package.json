@@ -16,6 +16,7 @@
   "dependencies": {
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/server": "^2.4.0",
+    "http-proxy-middleware": "^4.2.1",
     "httpxy": "^0.5.6",
     "open": "^11.0.4",
     "tough-cookie": "^6.1.0",
