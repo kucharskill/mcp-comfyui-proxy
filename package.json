@@ -3,6 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
+  "bin": { "comfyui-mcp": "dist/src/stdio.js" },
   "description": "Local HTTP MCP with isolated ComfyUI reverse-proxy sessions",
   "engines": {
     "node": ">=22"
@@ -10,10 +11,13 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/src/index.js",
+    "start:stdio": "node dist/src/stdio.js",
+    "pretest": "npm run build",
     "check": "tsc --noEmit",
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/server": "^2.4.0",
     "http-proxy-middleware": "^4.2.1",
@@ -24,7 +28,6 @@
     "zod": "^4.0.0"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "^2.4.0",
     "@types/node": "^26.6.6",
     "@types/ws": "^8.18.2",
     "tsx": "^4.23.15",

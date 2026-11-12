@@ -1,6 +1,6 @@
 # ComfyUI MCP proxy
 
-Minimalna podstawa TypeScript. Poprzednia implementacja pozostaje w historii Git.
+Wspólny serwer HTTP oraz lokalny CLI stdio w TypeScript. Poprzednia implementacja pozostaje w historii Git.
 
 ## Uruchomienie
 
@@ -13,6 +13,22 @@ npm start
 
 MCP używa Streamable HTTP: `http://127.0.0.1:37861/mcp`.
 Opcjonalnie ustaw `COMFY_MCP_PORT`. Serwer i proxy nasłuchują wyłącznie na `127.0.0.1`.
+
+## Stdio dla agentów
+
+Po `npm ci` i `npm run build` zarejestruj CLI w Codexie:
+
+```powershell
+codex mcp add comfyui -- node E:/mpc/confyui/dist/src/stdio.js
+```
+
+Konfiguracja klienta używa polecenia `node` z bezwzględną ścieżką do `dist/src/stdio.js`; katalog roboczy klienta może być dowolny. Bez globalnego instalowania paczek. Lokalny skrypt npm to `npm run --silent start:stdio`, a paczka ma także wejście CLI `comfyui-mcp`. Dla dłuższych transferów ustaw w kliencie timeout wywołania na co najmniej 180 sekund (`tool_timeout_sec = 180` w konfiguracji Codexa).
+
+CLI odpowiada na `initialize`, `ping` i `tools/list` bez połączeń HTTP, tworzenia sesji i uruchamiania serwera. SDK waliduje argumenty lokalnie. Nazwy, opisy i schematy wszystkich narzędzi pochodzą z jednego modułu `src/tools.ts`, współdzielonego z HTTP. Nie ma drugiej listy ani kopii opisów. Pierwsze poprawne `tools/call`, także `status`, sprawdza `GET /health`, w razie braku nasłuchu uruchamia niezależny proces HTTP i czeka na gotowość. Właściwa operacja, w tym obsługa lokalnych plików workflow, wykonuje się wyłącznie przez HTTP.
+
+Wiele CLI współdzieli jeden proces HTTP na wybranym porcie. Równoczesne próby startu rozstrzyga zajęcie portu, bez dodatkowego pliku blokady lub rejestru PID. HTTP działa dalej po zamknięciu CLI i agenta. Log procesu znajduje się w `%TEMP%\comfyui-mcp-runtime\http-<port>.log`; jest oddzielny od logów sesji proxy. CLI nie przekazuje tych logów na stdout, które służy wyłącznie protokołowi MCP.
+
+`/health` sprawdza nazwę i wersję serwera oraz podaje jego PID. Obcy listener lub niezgodna wersja daje `HTTP_SERVER_INCOMPATIBLE`; brak odpowiedzi zajętego portu daje `HTTP_SERVER_UNRESPONSIVE`. CLI nie zabija ani nie zastępuje takiego procesu. Timeout uruchamiania daje `HTTP_START_FAILED` ze ścieżką logu. Po rzeczywistym zakończeniu HTTP kolejne wywołanie narzędzia może uruchomić nowy proces. Sesje pozostają pamięciowe: po restarcie HTTP potrzebny jest nowy `connect`. Wywołania narzędzi nie są automatycznie ponawiane po błędzie, aby nie powtórzyć uploadu, zapisu lub generowania.
 
 Do lokalnych testów uruchom `test-confy-server.cmd`. Skrypt przygotowuje ComfyUI 0.45.0 przez `uvx` w `%TEMP%\comfyui-test`, z Pythonem 3.12 i zależnościami CPU, bez Managera i wag modeli. Pliki pomocnicze instalatora trafiają do `%TEMP%\comfyui-test-setup`. Następnie uruchamia serwer na `http://127.0.0.1:8189/`. Pierwsze uruchomienie pobiera źródła i zależności; kolejne korzystają z gotowego środowiska. Po usunięciu katalogu przez czyszczenie TEMP to samo polecenie odtwarza instalację. Cache pakietów obsługuje istniejąca konfiguracja uv. Wymagane są `uvx` i `git` dostępne jako polecenia. Zamknięcie serwera: Ctrl+C. Skrypt nie uruchamia MCP ani nie zmienia jego połączeń.
 
@@ -136,7 +152,11 @@ Download wymaga `session_id`, zdalnego `path` i bezwzględnego lokalnego `file`.
 ## Kod
 
 - `src/index.ts`: uruchomienie i zamknięcie procesu.
-- `src/mcp.ts`: rejestracja narzędzi oraz transport HTTP.
+- `src/mcp.ts`: wykonanie narzędzi oraz transport HTTP.
+- `src/tools.ts`: wspólne definicje i rejestracja narzędzi dla HTTP oraz stdio.
+- `src/stdio.ts`: lokalny transport stdio i przekazywanie wywołań do HTTP.
+- `src/daemon.ts`: start w tle na żądanie i połączenie z procesem HTTP.
+- `src/settings.ts`: wspólna identyfikacja serwera i port.
 - `src/sessions.ts`: sprawdzenie adresu i cykl życia sesji.
 - `src/proxy.ts`: reverse proxy, WebSocket i magazyn cookies.
 - `src/inject.ts`: dodawanie znacznika do HTML i serwowanie skryptu.
