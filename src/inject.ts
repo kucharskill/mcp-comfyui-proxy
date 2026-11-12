@@ -21,8 +21,8 @@ export async function serveScript(req: IncomingMessage, res: ServerResponse, log
   }
 }
 
-export function attachInjection(proxy: ReturnType<typeof createProxyServer>, log: LogEvent) {
-  const intercepted = new WeakSet<IncomingMessage>();
+export function attachInjection(proxy: ReturnType<typeof createProxyServer>, log: LogEvent, onPrompt: (id: string) => void = () => {}) {
+  const intercepted = new WeakMap<IncomingMessage, 'html' | 'prompt'>();
   // proxyReq exposes this request's options. Select interception after seeing headers,
   // before httpxy's response handler runs; non-HTML responses keep normal streaming.
   proxy.on('proxyReq', (outgoing, req, _res, options) => {
@@ -32,16 +32,29 @@ export function attachInjection(proxy: ReturnType<typeof createProxyServer>, log
     }
     outgoing.prependOnceListener('response', response => {
       const type = response.headers['content-type'] ?? '';
+      const pathname = new URL(req.url ?? '/', 'http://local').pathname;
+      if (req.method === 'POST' && /^\/(api\/)?prompt\/?$/.test(pathname) && response.statusCode === 200 && /^application\/json\b/i.test(type)) {
+        options.selfHandleResponse = true;
+        intercepted.set(response, 'prompt');
+        return;
+      }
       if (req.method !== 'GET' || response.statusCode !== 200 || !/^text\/html\b/i.test(type)) return;
       if (/charset\s*=\s*['"]?(?!utf-?8\b|us-ascii\b)[\w-]+/i.test(type)) {
         log('inject.skipped', { ...describeUrl(req.url ?? '/'), reason: 'UNSUPPORTED_CHARSET' });
         return;
       }
       options.selfHandleResponse = true;
-      intercepted.add(response);
+      intercepted.set(response, 'html');
     });
   });
   const intercept = responseInterceptor(async (buffer, response, req, res) => {
+    if (intercepted.get(response) === 'prompt') {
+      try {
+        const result = JSON.parse(buffer.toString('utf8'));
+        if (typeof result.prompt_id === 'string' && result.prompt_id.length > 0) onPrompt(result.prompt_id);
+      } catch { log('prompt.capture_error'); }
+      return buffer;
+    }
     const html = buffer.toString('utf8');
     const tag = `<script type="module" src="${scriptPath}"></script>`;
     const end = html.toLowerCase().lastIndexOf('</body>');
@@ -53,9 +66,9 @@ export function attachInjection(proxy: ReturnType<typeof createProxyServer>, log
   });
   proxy.on('proxyRes', (response, req, res) => {
     if (intercepted.has(response)) void intercept(response, req, res).catch(() => {
-      log('inject.error', describeUrl(req.url ?? '/'));
+      log('response.interception_error', describeUrl(req.url ?? '/'));
       if (!res.headersSent) res.writeHead(502);
-      res.end('HTML injection failed');
+      res.end('Response interception failed');
     });
   });
 }

@@ -55,7 +55,7 @@ test('file-only workflow tools route across pages and sessions and preserve work
   };
   const workflowId = await getId(a.session_id, 'a'), otherId = await getId(b.session_id, 'a');
   assert.match(JSON.stringify(await sessions.status(a.session_id)), new RegExp(graph.id));
-  assert.match(workflowId, /^w\d+$/); assert.notEqual(workflowId, otherId);
+  assert.match(workflowId, new RegExp(`^${a.session_id}-w\\d+$`)); assert.notEqual(workflowId, otherId);
   await publish(pageA, [tab('a')]); assert.equal(await getId(a.session_id, 'a'), workflowId);
   otherPage.on('message', raw => {
     const message = JSON.parse(raw.toString());

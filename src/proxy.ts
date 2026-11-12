@@ -5,10 +5,13 @@ import { Cookie, CookieJar } from 'tough-cookie';
 import { describeUrl, type LogEvent } from './log.js';
 import { attachInjection, scriptPath, validationPath, serveScript } from './inject.js';
 import { BrowserBridge, bridgePath } from './browser.js';
+import { SessionJobs } from './backend.js';
 
-export async function createSessionProxy(target: URL, initialCookies: string[] = [], log: LogEvent = () => {}, preferredPort?: number) {
+export async function createSessionProxy(target: URL, initialCookies: string[] = [], log: LogEvent = () => {}, preferredPort?: number,
+  options: { sessionId?: string; activity?: () => void } = {}) {
   const jar = new CookieJar();
-  const browser = new BrowserBridge(log, 30_000, target.origin + target.pathname);
+  const browser = new BrowserBridge(log, 30_000, target.origin + target.pathname, options.sessionId);
+  const jobs = new SessionJobs();
   const sockets = new Set<Socket>();
   const upstreamSockets = new Set<Socket>();
   let requests = 0;
@@ -101,7 +104,7 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
     }
     lastError = null;
   });
-  attachInjection(proxy, log);
+  attachInjection(proxy, log, id => { jobs.track(id); log('prompt.accepted', { prompt_id: id }); });
   proxy.on('error', (error, req, response) => {
     lastError = 'UPSTREAM_REQUEST_FAILED';
     const code = (error as NodeJS.ErrnoException).code;
@@ -128,6 +131,8 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
       void serveScript(req, res, log);
       return;
     }
+    // Background GET polling and static assets must not keep an idle server alive.
+    if (context.important || new URL(req.url ?? '/', localUrl).pathname === '/view') options.activity?.();
     void proxy.web(req, res).catch(() => {
       if (!res.headersSent) res.writeHead(502);
       res.end('Upstream request failed');
@@ -166,7 +171,7 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
     return req.headers.host === new URL(localUrl).host && (!req.headers.origin || req.headers.origin === localUrl);
   }
   return {
-    url: localUrl + '/', requestHeaders, browser,
+    url: localUrl + '/', requestHeaders, browser, jobs,
     status: () => ({ ...browser.status(), requests, last_activity: lastActivity, last_error: lastError, authorization_present: Boolean(authorization),
       cookie_count: (jar.serializeSync()?.cookies ?? []).filter(c => (Cookie.fromJSON(c)?.expiryTime() ?? 0) > Date.now()).length }),
     close: async () => {

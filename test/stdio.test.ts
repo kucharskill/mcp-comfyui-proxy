@@ -51,7 +51,7 @@ test('stdio discovery stays offline; concurrent first calls share one detached H
   const a = await stdio(port), b = await stdio(port);
   t.after(async () => { await Promise.allSettled([a.client.close(), b.client.close()]); await stopDaemon(port); });
   const listed = await a.client.listTools();
-  assert.equal(listed.tools.length, 14);
+  assert.equal(listed.tools.length, 15);
   await Promise.all([a.client.ping(), b.client.listTools(), b.client.ping()]);
   const invalid = await a.client.callTool({ name: 'backend_upload', arguments: { session_id: 'missing', file: 'relative.png' } });
   assert.equal(invalid.isError, true);

@@ -5,7 +5,7 @@ import { workflowResultSchema, runResultSchema, summary, readWorkflow, writeWork
 import { createToolServer, type ToolHandlers } from './tools.js';
 import { serverInfo } from './settings.js';
 
-export function createMcp(sessions: Sessions) {
+export function createMcp(sessions: Sessions, activity: () => void = () => {}) {
   const result = async (action: () => unknown) => {
     try {
       const data = await action();
@@ -18,6 +18,7 @@ export function createMcp(sessions: Sessions) {
     connect: ({ url }) => result(() => sessions.connect(url)),
     status: ({ session_id }) => result(() => sessions.status(session_id)),
     backend_status: ({ session_id }) => result(() => sessions.backendStatus(session_id)),
+    backend_history: ({ session_id }) => result(() => sessions.backendHistory(session_id)),
     backend_inputs_list: ({ session_id }) => result(() => sessions.backendInputsList(session_id)),
     backend_workflow_list: args => result(() => sessions.backendWorkflowList(args.session_id)),
     backend_upload: args => result(() => sessions.backendUpload(args.session_id, args.file, args.name)),
@@ -40,10 +41,25 @@ export function createMcp(sessions: Sessions) {
       return summary(workflowResultSchema.parse(data));
     }),
   };
-  return createToolServer((name, args) => handlers[name](args));
+  return createToolServer(async (name, args) => {
+    activity();
+    try { return await handlers[name](args); }
+    finally { activity(); }
+  });
 }
 
-export async function startMcp(port = 37861, sessions = new Sessions()) {
+export async function startMcp(port = 37861, sessions = new Sessions(), idleMs = 30 * 60 * 1000) {
+  let timer: NodeJS.Timeout;
+  let closing: Promise<void> | undefined;
+  let finish: () => void;
+  const closed = new Promise<void>(resolve => { finish = resolve; });
+  const activity = () => {
+    if (closing) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => { void close().catch(error => console.error('Idle shutdown failed:', error)); }, idleMs);
+    timer.unref();
+  };
+  sessions.onActivity = activity;
   const validateHost = localhostHostValidation();
   const validateOrigin = localhostOriginValidation();
   const server = createServer(async (req, res) => {
@@ -54,7 +70,7 @@ export async function startMcp(port = 37861, sessions = new Sessions()) {
       return;
     }
     if (req.url !== '/mcp') { res.writeHead(404).end(); return; }
-    const mcp = createMcp(sessions);
+    const mcp = createMcp(sessions, activity);
     const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.once('close', () => { void mcp.close(); });
     try { await mcp.connect(transport); await transport.handleRequest(req, res); }
@@ -63,9 +79,15 @@ export async function startMcp(port = 37861, sessions = new Sessions()) {
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('MCP_LISTEN_FAILED');
-  return { url: `http://127.0.0.1:${address.port}/mcp`, close: async () => {
-    await sessions.close();
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-  } };
+  function close() {
+    return closing ??= (async () => {
+      clearTimeout(timer);
+      await sessions.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      finish();
+    })();
+  }
+  activity();
+  return { url: `http://127.0.0.1:${address.port}/mcp`, close, closed };
 }

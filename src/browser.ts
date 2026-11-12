@@ -9,7 +9,6 @@ export const bridgePath = '/_comfy_mcp/ws';
 const tabsSchema = z.array(z.object({ workflow_tab_id: z.string().min(1).max(100), name: z.string().max(1000),
   active: z.boolean(), modified: z.boolean(), temporary: z.boolean(), path: z.string().max(4000).nullable().default(null), workflow_uuid: z.string().max(100).nullable().default(null) })).max(1000);
 type Tab = z.infer<typeof tabsSchema>[number];
-let nextWorkflowId = 1;
 export type WorkflowMethod = 'read' | 'replace' | 'run' | 'save';
 type Pending = { tab?: string; allowNewTab: boolean; resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
 type Connection = { tabs: (Tab & { id: string })[]; pending: Map<string, Pending>; alive: boolean; focus: number };
@@ -18,8 +17,9 @@ export class BrowserBridge {
   private server = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024 });
   private connections = new Map<WebSocket, Connection>();
   private focusCounter = 0;
+  private nextWorkflowId = 1;
   private heartbeat: NodeJS.Timeout;
-  constructor(private log: LogEvent, private timeout = 30_000, private backendUrl?: string) {
+  constructor(private log: LogEvent, private timeout = 30_000, private backendUrl?: string, private idPrefix = randomUUID().slice(0, 8)) {
     this.heartbeat = setInterval(() => {
       for (const [socket, connection] of this.connections) {
         if (!connection.alive) { socket.terminate(); continue; }
@@ -51,7 +51,7 @@ export class BrowserBridge {
           const tabs = tabsSchema.parse(message.tabs);
           if (new Set(tabs.map(t => t.workflow_tab_id)).size !== tabs.length) throw new Error('DUPLICATE_TAB');
           connection.tabs = tabs.map(tab => ({ ...tab,
-            id: connection.tabs.find(t => t.workflow_tab_id === tab.workflow_tab_id)?.id ?? `w${nextWorkflowId++}` }));
+            id: connection.tabs.find(t => t.workflow_tab_id === tab.workflow_tab_id)?.id ?? `${this.idPrefix}-w${this.nextWorkflowId++}` }));
           for (const [id, pending] of connection.pending) if (pending.tab && !tabs.some(tab => tab.workflow_tab_id === pending.tab)) {
             clearTimeout(pending.timer); connection.pending.delete(id); pending.reject(new Error('TAB_CLOSED'));
           }

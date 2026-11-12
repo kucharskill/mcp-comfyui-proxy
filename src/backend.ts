@@ -53,22 +53,26 @@ async function outputs(proxyUrl: string, job: Job) {
     const detail = z.object({ outputs: z.record(z.string(), z.unknown()) }).safeParse(
       await readJson(new URL(`api/jobs/${encodeURIComponent(job.id)}`, proxyUrl)));
     if (!detail.success) throw new Error('BACKEND_INVALID_JOB_OUTPUTS');
-    const files: (z.infer<typeof fileSchema> & { path: string })[] = [];
-    for (const node of Object.values(detail.data.outputs)) {
-      if (!node || typeof node !== 'object' || Array.isArray(node)) continue;
-      for (const items of Object.values(node)) {
-        if (!Array.isArray(items)) continue;
-        for (const item of items) {
-          const file = fileSchema.safeParse(item);
-          if (!file.success) continue;
-          files.push({ ...file.data, path: [file.data.subfolder, file.data.filename].filter(Boolean).join('/') });
-        }
-      }
-    }
-    return { outputs: files };
+    return { outputs: outputFiles(detail.data.outputs) };
   } catch (error) {
     return { outputs: [], outputs_error: error instanceof Error ? error.message : 'BACKEND_OUTPUTS_FAILED' };
   }
+}
+
+function outputFiles(outputs: Record<string, unknown>) {
+  const files: (z.infer<typeof fileSchema> & { path: string })[] = [];
+  for (const node of Object.values(outputs)) {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) continue;
+    for (const items of Object.values(node)) {
+      if (!Array.isArray(items)) continue;
+      for (const item of items) {
+        const file = fileSchema.safeParse(item);
+        if (!file.success) continue;
+        files.push({ ...file.data, path: [file.data.subfolder, file.data.filename].filter(Boolean).join('/') });
+      }
+    }
+  }
+  return files;
 }
 
 function summary(job: Job, now: number) {
@@ -81,7 +85,7 @@ function summary(job: Job, now: number) {
   };
 }
 
-export async function backendStatus(proxyUrl: string, now = Date.now()) {
+export async function backendHistory(proxyUrl: string, now = Date.now()) {
   const [active, history] = await Promise.all([
     jobs(proxyUrl, 'pending,in_progress'), jobs(proxyUrl, 'completed,failed,cancelled'),
   ]);
@@ -100,4 +104,56 @@ export async function backendStatus(proxyUrl: string, now = Date.now()) {
     recent: results,
     undated_history_count: history.filter(job => job.execution_end_time == null).length,
   };
+}
+
+const historyWindow = 12 * 60 * 60 * 1000;
+const terminal = new Set(['completed', 'failed', 'cancelled']);
+const detailSchema = jobSchema.extend({ outputs: z.record(z.string(), z.unknown()).default({}) });
+type CachedJob = { job: Job; outputs: ReturnType<typeof outputFiles> };
+
+// Only IDs accepted through this proxy belong to the session. No graph bodies are retained.
+export class SessionJobs {
+  private entries = new Map<string, { acceptedAt: number; finished?: CachedJob }>();
+  track(id: string) {
+    if (!this.entries.has(id)) this.entries.set(id, { acceptedAt: Date.now() });
+  }
+  async status(proxyUrl: string, now = Date.now()) {
+    const cutoff = now - historyWindow;
+    const active: ReturnType<typeof summary>[] = [];
+    const recent: (ReturnType<typeof summary> & { outputs: ReturnType<typeof outputFiles> })[] = [];
+    const unavailable: { prompt_id: string; error: string }[] = [];
+    let undated = 0;
+    const entries = [...this.entries];
+    for (let i = 0; i < entries.length; i += 8) {
+      await Promise.all(entries.slice(i, i + 8).map(async ([id, entry]) => {
+        if (entry.finished && (entry.finished.job.execution_end_time ?? entry.acceptedAt) < cutoff) {
+          this.entries.delete(id); return;
+        }
+        let data = entry.finished;
+        if (!data) {
+          let raw: unknown;
+          try { raw = await readJson(new URL(`api/jobs/${encodeURIComponent(id)}`, proxyUrl)); }
+          catch (error) {
+            if (!(error instanceof Error) || error.message !== 'BACKEND_HTTP_404') throw error;
+            if (entry.acceptedAt < cutoff) this.entries.delete(id);
+            else unavailable.push({ prompt_id: id, error: error.message });
+            return;
+          }
+          const detail = detailSchema.safeParse(raw);
+          if (!detail.success || detail.data.id !== id) throw new Error('BACKEND_INVALID_JOBS_RESPONSE');
+          const { outputs, ...job } = detail.data;
+          data = { job, outputs: outputFiles(outputs) };
+          if (terminal.has(job.status)) entry.finished = data;
+        }
+        if (!terminal.has(data.job.status)) active.push(summary(data.job, now));
+        else if (data.job.execution_end_time == null) undated++;
+        else if (data.job.execution_end_time >= cutoff) recent.push({ ...summary(data.job, now), outputs: data.outputs });
+        else this.entries.delete(id);
+      }));
+    }
+    active.sort((a, b) => (b.create_time ?? 0) - (a.create_time ?? 0));
+    recent.sort((a, b) => b.execution_end_time! - a.execution_end_time!);
+    return { checked_at: new Date(now).toISOString(), history_since: new Date(cutoff).toISOString(),
+      active, recent, undated_history_count: undated, unavailable };
+  }
 }

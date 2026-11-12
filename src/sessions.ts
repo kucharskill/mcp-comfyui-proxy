@@ -5,7 +5,7 @@ import open from 'open';
 import { createSessionProxy } from './proxy.js';
 import { createSessionLog, describeUrl } from './log.js';
 import { PortPreferences, portPreferencesFile } from './ports.js';
-import { backendStatus, backendInputsList, backendWorkflowList } from './backend.js';
+import { backendHistory, backendInputsList, backendWorkflowList } from './backend.js';
 import { backendUpload, backendDownload, type BackendFileType } from './files.js';
 import type { WorkflowMethod } from './browser.js';
 import { workflowPath } from './workflow.js';
@@ -22,6 +22,7 @@ export class Sessions {
   private sessions = new Map<string, { target: string; created: string; probeStatus: number; proxy: Awaited<ReturnType<typeof createSessionProxy>>; log: Awaited<ReturnType<typeof createSessionLog>> }>();
   private queue: Promise<unknown> = Promise.resolve();
   private ports: PortPreferences;
+  onActivity: () => void = () => {};
   constructor(private opener: (url: string) => Promise<unknown> = open, private timeout = 10_000, preferencesFile: string | null = portPreferencesFile) {
     this.ports = new PortPreferences(preferencesFile);
   }
@@ -56,7 +57,8 @@ export class Sessions {
       try { preferredPort = await this.ports.get(target); }
       catch { log.write('proxy.port_preference_error', { operation: 'read' }); }
       let proxy: Awaited<ReturnType<typeof createSessionProxy>>;
-      try { proxy = await createSessionProxy(target, response.cookies, log.write, preferredPort); }
+      try { proxy = await createSessionProxy(target, response.cookies, log.write, preferredPort,
+        { sessionId: id, activity: () => this.onActivity() }); }
       catch (error) { log.write('session.failed', { reason: 'PROXY_START_FAILED' }); await log.close(); throw error; }
       log.write('session.created', { proxy_url: proxy.url });
       try { await this.opener(proxy.url); log.write('browser.opened'); }
@@ -145,13 +147,15 @@ export class Sessions {
     session.log.write('backend.download', { path: data.path, type, bytes: data.bytes });
     return { session_id: sessionId, ...data };
   }
-  async backendStatus(sessionId?: string) {
+  backendStatus(sessionId?: string) { return this.jobStatus(sessionId, false); }
+  backendHistory(sessionId?: string) { return this.jobStatus(sessionId, true); }
+  private async jobStatus(sessionId: string | undefined, history: boolean) {
     if (sessionId && !this.sessions.has(sessionId)) throw new Error('SESSION_NOT_FOUND');
     return { backends: await Promise.all([...this.sessions].filter(([id]) => !sessionId || id === sessionId).map(async ([id, session]) => {
       const base = { session_id: id, backend_url: session.target };
       try {
-        const data = await backendStatus(session.proxy.url);
-        session.log.write('backend.status', { active: data.active.length, recent: data.recent.length });
+        const data = await (history ? backendHistory(session.proxy.url) : session.proxy.jobs.status(session.proxy.url));
+        session.log.write(history ? 'backend.history' : 'backend.status', { active: data.active.length, recent: data.recent.length });
         return { ...base, ok: true, ...data };
       } catch (error) {
         const code = error instanceof Error ? error.message : 'BACKEND_STATUS_FAILED';
