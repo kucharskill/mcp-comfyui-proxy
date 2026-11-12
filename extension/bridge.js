@@ -15,6 +15,7 @@ console.log('[ComfyUI MCP] Injected script loaded');
       stopped = true; clearTimeout(reconnectTimer); unsubscribe?.(); unwatchActions?.();
       api?.removeEventListener('graphChanged', scheduleSync);
       window.removeEventListener('pagehide', pause); window.removeEventListener('pageshow', resume);
+      window.removeEventListener('focus', focus);
       socket?.close(1000, 'Bridge disposed'); tabs.clear();
       banner?.remove();
     },
@@ -64,6 +65,7 @@ console.log('[ComfyUI MCP] Injected script loaded');
     for (const wf of open) if (!ids.has(wf)) { const id = crypto.randomUUID(); ids.set(wf, id); tabs.set(id, wf); }
     const inventory = [...tabs].map(([id, wf]) => ({ workflow_tab_id: id, name: wf.filename ?? '',
       active: workflows.activeWorkflow === wf, modified: Boolean(wf.isModified), temporary: Boolean(wf.isTemporary),
+      path: wf.isTemporary ? null : wf.path ?? null,
       workflow_uuid: (workflows.activeWorkflow === wf ? app.rootGraph.id : wf.activeState?.id) ?? null }));
     const encoded = JSON.stringify({ type: 'tabs', tabs: inventory });
     if (socket?.readyState === WebSocket.OPEN && encoded !== lastInventory) { socket.send(encoded); lastInventory = encoded; }
@@ -81,6 +83,7 @@ console.log('[ComfyUI MCP] Injected script loaded');
     return wf;
   }
   function ready(wf) {
+    sync();
     requireTab(ids.get(wf));
     if (workflows.activeWorkflow !== wf) fail('TARGET_CHANGED');
     if (app.configuringGraph || app.pendingGraphLoads?.size || wf.changeTracker?.changeCount > 0) fail('EDITOR_BUSY');
@@ -104,6 +107,59 @@ console.log('[ComfyUI MCP] Injected script loaded');
   function snapshot(id, wf) {
     return { workflow_tab_id: id, modified: Boolean(wf.isModified), temporary: Boolean(wf.isTemporary), workflow: clone(app.rootGraph.serialize()) };
   }
+  function metadata(wf) {
+    sync();
+    return { workflow_tab_id: ids.get(wf), name: wf.filename ?? '', path: wf.isTemporary ? null : wf.path ?? null,
+      modified: Boolean(wf.isModified), temporary: Boolean(wf.isTemporary) };
+  }
+  async function createWorkflow() {
+    if (typeof workflows.createNewTemporary !== 'function' || !window.comfyAPI?.defaultGraph?.blankGraph) fail('NEW_UNSUPPORTED');
+    if (app.configuringGraph || app.pendingGraphLoads?.size || workflows.isBusy) fail('EDITOR_BUSY');
+    workflows.activeWorkflow?.changeTracker?.captureCanvasState();
+    const graph = { ...clone(window.comfyAPI.defaultGraph.blankGraph), id: crypto.randomUUID() };
+    const wf = workflows.createNewTemporary(undefined, graph);
+    const loaded = await app.loadGraphData(graph, true, true, wf, { skipAssetScans: true, silentAssetErrors: true });
+    if (loaded === false || loaded === undefined) fail('LOAD_FAILED');
+    const opened = workflows.openWorkflows.find(item => item.path === wf.path);
+    if (!opened) fail('TAB_CLOSED');
+    ready(opened);
+    return metadata(opened);
+  }
+  async function save(wf, name) {
+    if (typeof workflows.saveWorkflow !== 'function' || typeof wf.changeTracker?.prepareForSave !== 'function') fail('SAVE_UNSUPPORTED');
+    if (name === undefined && wf.isTemporary) fail('NAME_REQUIRED');
+    let target = wf;
+    if (name !== undefined) {
+      const normalized = name.replace(/\\/g, '/');
+      if (!normalized || normalized.startsWith('/') || /[\0:]/.test(normalized) || normalized.split('/').some(part => !part || part === '.' || part === '..')) fail('INVALID_WORKFLOW_NAME');
+      const path = 'workflows/' + (/\.json$/i.test(normalized) ? normalized : normalized + '.json');
+      if (path !== wf.path || wf.isTemporary) {
+        if (typeof api.getUserData !== 'function' || typeof workflows.getWorkflowByPath !== 'function' ||
+          typeof workflows.renameWorkflow !== 'function' || typeof workflows.saveAs !== 'function') fail('SAVE_UNSUPPORTED');
+        const existing = workflows.getWorkflowByPath(path);
+        if (existing && existing !== wf) fail('NAME_EXISTS');
+        const response = await api.getUserData(path);
+        await response.body?.cancel();
+        if (response.status === 200 || response.status === 409) fail('NAME_EXISTS');
+        if (response.status !== 404) fail('SAVE_CHECK_FAILED');
+        wf.changeTracker.prepareForSave();
+        if (wf.isTemporary) await workflows.renameWorkflow(wf, path);
+        else {
+          target = workflows.saveAs(wf, path);
+          const loaded = await app.loadGraphData(clone(JSON.parse(target.content)), true, true, target, { skipAssetScans: true, silentAssetErrors: true });
+          if (loaded === false || loaded === undefined) fail('LOAD_FAILED');
+          target = workflows.openWorkflows.find(item => item.path === target.path);
+          if (!target) fail('TAB_CLOSED');
+        }
+      }
+    }
+    ready(target);
+    target.changeTracker.prepareForSave();
+    try { await workflows.saveWorkflow(target); }
+    catch (error) { if (/\b409\b/.test(error.message)) fail('NAME_EXISTS'); fail('SAVE_FAILED'); }
+    ready(target);
+    return { ...metadata(target), saved: true };
+  }
   function validateGraph(graph) {
     if (!graph || !Array.isArray(graph.nodes) || !Array.isArray(graph.links)) fail('INVALID_WORKFLOW');
     const nodeIds = new Set();
@@ -123,11 +179,13 @@ console.log('[ComfyUI MCP] Injected script loaded');
     }
   }
   async function operate(message) {
-    if (!['read', 'replace', 'run'].includes(message.method)) fail('UNKNOWN_METHOD');
+    if (message.method === 'new') return createWorkflow();
+    if (!['read', 'replace', 'run', 'save'].includes(message.method)) fail('UNKNOWN_METHOD');
     if (message.method === 'replace') validateGraph(message.workflow);
     const wf = await activate(message.workflow_tab_id);
     if (message.method === 'read') return snapshot(message.workflow_tab_id, wf);
     if (message.method === 'run') return run(message.workflow_tab_id, wf);
+    if (message.method === 'save') return save(wf, message.name);
     const before = clone(app.rootGraph.serialize()), tracker = wf.changeTracker;
     const baseline = clone(tracker.initialState), oldUndo = [...tracker.undoQueue], oldRedo = [...tracker.redoQueue], oldDirty = wf.isModified;
     try {
@@ -203,7 +261,9 @@ console.log('[ComfyUI MCP] Injected script loaded');
     connection.addEventListener('error', () => console.warn('[ComfyUI MCP] Workflow bridge connection failed'));
   }
   function pause() { suspended = true; clearTimeout(reconnectTimer); updateBanner(false); socket?.close(1000, 'Page suspended'); }
+  function focus() { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'focus' })); }
   function resume() { if (suspended) { suspended = false; connect(); } }
   window.addEventListener('pagehide', pause); window.addEventListener('pageshow', resume);
+  window.addEventListener('focus', focus);
   sync(); connect();
 })();

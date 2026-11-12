@@ -84,7 +84,7 @@ test('file-only workflow tools route across pages and sessions and preserve work
   });
   await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
   const tools = (await client.listTools()).tools;
-  for (const tool of tools.filter(t => t.name.startsWith('workflow_'))) {
+  for (const tool of tools.filter(t => ['workflow_download', 'workflow_upload'].includes(t.name))) {
     assert.deepEqual(tool.inputSchema.required, ['id', 'file']);
     assert(!('session_id' in tool.inputSchema.properties!) && !('workflow_tab_id' in tool.inputSchema.properties!));
     assert(!('workflow' in tool.inputSchema.properties!));
@@ -165,4 +165,71 @@ test('bridge ignores another page response and cancels requests on tab close/dis
   const reopenedId = bridge.status().workflow_tabs.find(t => t.name === 'a')!.id;
   await assert.rejects(bridge.request(reopenedId, 'replace', graph), /BROWSER_TIMEOUT_OUTCOME_UNKNOWN/);
   assert.equal(bridge.status().browser_connections, 1);
+});
+
+test('workflow_new follows focus events, falls back to first connection and returns the newly inventoried id', async t => {
+  const upstream = createServer((_req, res) => res.end('backend'));
+  const sessions = new Sessions(async () => {}, 1000, null), app = await startMcp(0, sessions);
+  const client = new Client({ name: 'workflow-lifecycle-test', version: '1' });
+  const sockets: WebSocket[] = [];
+  t.after(async () => { for (const ws of sockets) ws.terminate(); await client.close(); await app.close(); await stop(upstream); });
+  const session = await sessions.connect(await listen(upstream)) as { session_id: string; proxy_url: string };
+  const first = await browser(session.proxy_url.slice(0, -1)), second = await browser(session.proxy_url.slice(0, -1));
+  sockets.push(first, second);
+  const inventories = new Map<WebSocket, ReturnType<typeof tab>[]>(), created: string[] = [];
+  for (const [socket, label] of [[first, 'first'], [second, 'second']] as const) {
+    inventories.set(socket, [tab(label)]);
+    await publish(socket, inventories.get(socket)!);
+    socket.on('message', async raw => {
+      const message = JSON.parse(raw.toString());
+      if (message.type !== 'request') return;
+      const items = inventories.get(socket)!;
+      if (message.method === 'new') {
+        created.push(label);
+        const item = { ...tab(label + '-new-' + created.length), path: null };
+        for (const previous of items) previous.active = false;
+        items.push(item);
+        await publish(socket, items);
+        socket.send(JSON.stringify({ type: 'result', request_id: message.request_id, ok: true,
+          result: { workflow_tab_id: item.workflow_tab_id, name: item.name, path: null, modified: false, temporary: true } }));
+      } else if (message.method === 'save') {
+        const item = items.find(t => t.workflow_tab_id === message.workflow_tab_id)!;
+        if (!message.name) socket.send(JSON.stringify({ type: 'result', request_id: message.request_id, ok: false, error: { code: 'NAME_REQUIRED' } }));
+        else {
+          const saved = { ...item, name: message.name, path: 'workflows/' + message.name, temporary: false, modified: false };
+          items.splice(items.indexOf(item), 1, saved); await publish(socket, items);
+          socket.send(JSON.stringify({ type: 'result', request_id: message.request_id, ok: true,
+            result: { workflow_tab_id: saved.workflow_tab_id, name: saved.name, path: saved.path, modified: false, temporary: false, saved: true } }));
+        }
+      }
+    });
+  }
+  await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
+  const create = async () => {
+    const response = await client.callTool({ name: 'workflow_new', arguments: { session_id: session.session_id } });
+    assert(!response.isError, JSON.stringify(response));
+    const value = JSON.parse((response.content as { text: string }[])[0].text);
+    const status = await sessions.status(session.session_id) as { workflow_tabs: { id: string; path: string | null; active: boolean }[] };
+    assert(status.workflow_tabs.some(tab => tab.id === value.id && tab.active));
+    assert(!('workflow' in value) && !('workflow_tab_id' in value));
+    return value;
+  };
+  const initial = await create(); assert.match(initial.name, /^first-new/);
+  second.send(JSON.stringify({ type: 'focus' })); await publish(second, inventories.get(second)!);
+  const focused = await create(); assert.match(focused.name, /^second-new/); assert.notEqual(focused.id, initial.id);
+  const missing = await client.callTool({ name: 'workflow_save', arguments: { id: focused.id } });
+  assert(missing.isError); assert.match(JSON.stringify(missing), /NAME_REQUIRED/);
+  const saved = await client.callTool({ name: 'workflow_save', arguments: { id: focused.id, name: 'scene.json' } });
+  assert(!saved.isError);
+  assert.deepEqual(JSON.parse((saved.content as { text: string }[])[0].text), {
+    id: focused.id, name: 'scene.json', path: 'workflows/scene.json', modified: false, temporary: false, saved: true,
+  });
+  first.send(JSON.stringify({ type: 'focus' })); await publish(first, inventories.get(first)!);
+  assert.match((await create()).name, /^first-new/);
+  first.close(); await once(first, 'close');
+  assert.match((await create()).name, /^second-new/);
+  assert.deepEqual(created, ['first', 'second', 'first', 'second']);
+  await assert.rejects(sessions.workflowNew('unknown'), /SESSION_NOT_FOUND/);
+  second.close(); await once(second, 'close');
+  await assert.rejects(sessions.workflowNew(session.session_id), /BROWSER_NOT_CONNECTED/);
 });
