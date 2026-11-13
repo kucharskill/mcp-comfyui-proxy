@@ -42,7 +42,10 @@ test('idle shutdown ignores discovery, health, bridge focus/tabs/pings and backg
     void fetch(new URL('/health', app.url)).then(r => r.text()).catch(() => {});
     void client.listTools().catch(() => {}); void client.ping().catch(() => {});
     void fetch(session.proxy_url + 'api/jobs').then(r => r.text()).catch(() => {});
-    if (ws.readyState === WebSocket.OPEN) { ws.ping(); ws.send(JSON.stringify({ type: 'focus' })); }
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.ping(); ws.send(JSON.stringify({ type: 'focus' }));
+      ws.send(JSON.stringify({ type: 'ping', id: 'idle-heartbeat' }));
+    }
   }, 80);
   t.after(() => clearInterval(interval));
   const disconnected = once(ws, 'close');

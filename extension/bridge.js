@@ -7,14 +7,15 @@ console.log('[ComfyUI MCP] Injected script loaded');
   window.__comfyMcpBridge?.dispose();
   const clone = value => JSON.parse(JSON.stringify(value));
   const fail = code => { throw Object.assign(new Error(code), { code }); };
-  let app, api, workflows, socket, stopped = false, suspended = false, reconnectTimer;
+  const heartbeatInterval = 5000, heartbeatTimeout = 10_000;
+  let app, api, workflows, socket, stopped = false, suspended = false, reconnectTimer, heartbeatTimer, replyTimer;
   let unsubscribe, unwatchActions, attempts = 0, lastInventory = '', syncing = false, queue = Promise.resolve();
-  let banner, backendUrl = '';
+  let banner, backendUrl = '', connected = false;
   const ids = new WeakMap(), tabs = new Map();
   window.__comfyMcpBridge = {
-    status: () => ({ connected: socket?.readyState === WebSocket.OPEN, workflow_tab_ids: [...tabs.keys()] }),
+    status: () => ({ connected: connected && socket?.readyState === WebSocket.OPEN, workflow_tab_ids: [...tabs.keys()] }),
     dispose() {
-      stopped = true; clearTimeout(reconnectTimer); unsubscribe?.(); unwatchActions?.();
+      stopped = true; clearTimeout(reconnectTimer); clearHeartbeat(); connected = false; unsubscribe?.(); unwatchActions?.();
       api?.removeEventListener('graphChanged', scheduleSync);
       window.removeEventListener('pagehide', pause); window.removeEventListener('pageshow', resume);
       window.removeEventListener('focus', focus);
@@ -22,7 +23,9 @@ console.log('[ComfyUI MCP] Injected script loaded');
       banner?.remove();
     },
   };
-  function updateBanner(connected, url) {
+  function clearHeartbeat() { clearTimeout(heartbeatTimer); clearTimeout(replyTimer); }
+  function updateBanner(isConnected, url) {
+    connected = isConnected;
     if (url) backendUrl = url;
     if (!backendUrl) return;
     if (!banner) {
@@ -43,8 +46,8 @@ console.log('[ComfyUI MCP] Injected script loaded');
       </style><div class="banner" role="status"><span class="status"></span><span class="url"></span></div>`;
       document.body.append(banner);
     }
-    banner.dataset.connected = String(connected);
-    banner.shadowRoot.querySelector('.status').textContent = connected ? 'MCP Connect' : 'MCP Disconnect';
+    banner.dataset.connected = String(isConnected);
+    banner.shadowRoot.querySelector('.status').textContent = isConnected ? 'MCP Connect' : 'MCP Disconnect';
     banner.shadowRoot.querySelector('.url').textContent = `Real URL: ${backendUrl}`;
   }
   // Only startup waits; the inventory is maintained through ComfyUI state events.
@@ -246,33 +249,54 @@ console.log('[ComfyUI MCP] Injected script loaded');
   }
   function connect() {
     if (stopped || suspended) return;
+    clearTimeout(reconnectTimer); clearHeartbeat(); updateBanner(false);
     lastInventory = '';
     const url = new URL('/_comfy_mcp/ws', location.origin); url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const connection = socket = new WebSocket(url);
+    let ended = false, welcomed = false, pingId;
+    function lost(reason) {
+      if (connection !== socket || ended) return;
+      ended = true; clearHeartbeat(); updateBanner(false);
+      connection.close();
+      if (!stopped && !suspended) {
+        console.warn('[ComfyUI MCP] Workflow bridge disconnected:', reason);
+        reconnectTimer = setTimeout(connect, Math.min(1000 * 2 ** attempts++, 15_000));
+      }
+    }
+    function ping() {
+      if (stopped || suspended || ended || connection !== socket) return;
+      if (connection.readyState !== WebSocket.OPEN) { lost('Socket not open'); return; }
+      pingId = crypto.randomUUID();
+      replyTimer = setTimeout(() => lost('Heartbeat timeout'), heartbeatTimeout);
+      connection.send(JSON.stringify({ type: 'ping', id: pingId }));
+    }
+    replyTimer = setTimeout(() => lost('Handshake timeout'), heartbeatTimeout);
     connection.addEventListener('message', event => {
       let message; try { message = JSON.parse(event.data); } catch { return; }
-      if (connection !== socket) return;
-      if (message.type === 'welcome') {
-        updateBanner(true, message.backend_url);
-        attempts = 0; sync(); console.log('[ComfyUI MCP] Workflow bridge connected');
+      if (stopped || suspended || ended || connection !== socket) return;
+      if (message.type === 'welcome' && !welcomed) {
+        welcomed = true; clearTimeout(replyTimer);
+        updateBanner(false, message.backend_url);
+        sync(); ping();
+      } else if (message.type === 'pong' && pingId && message.id === pingId) {
+        clearTimeout(replyTimer); pingId = undefined;
+        if (!connected) console.log('[ComfyUI MCP] Workflow bridge connected');
+        updateBanner(true); attempts = 0;
+        heartbeatTimer = setTimeout(ping, heartbeatInterval);
       } else if (message.type === 'request') {
         queue = queue.catch(() => {}).then(async () => {
-          if (stopped || connection !== socket || connection.readyState !== WebSocket.OPEN) return;
+          if (stopped || ended || connection !== socket || connection.readyState !== WebSocket.OPEN) return;
           let response;
           try { response = { ok: true, result: await operate(message) }; }
           catch (error) { response = { ok: false, error: { code: error.code ?? 'BROWSER_ERROR' } }; }
-          if (connection.readyState === WebSocket.OPEN) connection.send(JSON.stringify({ type: 'result', request_id: message.request_id, ...response }));
+          if (!ended && connection === socket && connection.readyState === WebSocket.OPEN) connection.send(JSON.stringify({ type: 'result', request_id: message.request_id, ...response }));
         });
       }
     });
-    connection.addEventListener('close', () => {
-      if (connection !== socket) return;
-      updateBanner(false);
-      if (!stopped && !suspended) reconnectTimer = setTimeout(connect, Math.min(1000 * 2 ** attempts++, 15_000));
-    });
-    connection.addEventListener('error', () => console.warn('[ComfyUI MCP] Workflow bridge connection failed'));
+    connection.addEventListener('close', () => lost('Socket closed'));
+    connection.addEventListener('error', () => lost('Socket error'));
   }
-  function pause() { suspended = true; clearTimeout(reconnectTimer); updateBanner(false); socket?.close(1000, 'Page suspended'); }
+  function pause() { suspended = true; clearTimeout(reconnectTimer); clearHeartbeat(); updateBanner(false); socket?.close(1000, 'Page suspended'); }
   function focus() { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'focus' })); }
   function resume() { if (suspended) { suspended = false; connect(); } }
   window.addEventListener('pagehide', pause); window.addEventListener('pageshow', resume);

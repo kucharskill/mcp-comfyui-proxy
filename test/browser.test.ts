@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
+import type { Socket } from 'node:net';
 import { mkdtemp, readFile, writeFile, rm, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,6 +31,21 @@ async function publish(ws: WebSocket, tabs: unknown[]) {
 }
 const tab = (id: string) => ({ workflow_tab_id: id, name: id, active: true, modified: false, temporary: true, workflow_uuid: graph.id });
 const graph = { id: 'a6e21aad-53d6-44a5-a41e-dc07ab266f0f', nodes: [{ id: 1, type: 'TestNode', pos: [11, 22], widgets_values: ['hello'] }], links: [], groups: [{ title: 'Group' }], version: 0.4 };
+
+test('application heartbeat echoes its ID without logging noise or changing workflow IDs', async t => {
+  const events: string[] = [], bridge = new BrowserBridge(event => { events.push(event); });
+  const server = createServer();
+  const url = await listen(server);
+  server.on('upgrade', (req, socket, head) => bridge.upgrade(req, socket as Socket, head, url));
+  const ws = await browser(url);
+  t.after(async () => { ws.terminate(); bridge.close(); await stop(server); });
+  await publish(ws, [tab('a')]);
+  const before = bridge.status(); events.length = 0;
+  const reply = once(ws, 'message');
+  ws.send(JSON.stringify({ type: 'ping', id: 'heartbeat-123' }));
+  assert.deepEqual(JSON.parse((await reply)[0].toString()), { type: 'pong', id: 'heartbeat-123' });
+  assert.deepEqual(bridge.status(), before); assert.deepEqual(events, []);
+});
 
 test('file-only workflow tools route across pages and sessions and preserve workflow metadata', async t => {
   const upstream = createServer((_req, res) => res.end('ok'));

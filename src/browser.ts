@@ -47,7 +47,9 @@ export class BrowserBridge {
     socket.on('message', data => {
       try {
         const message = JSON.parse(data.toString());
-        if (message.type === 'tabs') {
+        if (message.type === 'ping' && typeof message.id === 'string' && message.id.length > 0 && message.id.length <= 100) {
+          socket.send(JSON.stringify({ type: 'pong', id: message.id }));
+        } else if (message.type === 'tabs') {
           const tabs = tabsSchema.parse(message.tabs);
           if (new Set(tabs.map(t => t.workflow_tab_id)).size !== tabs.length) throw new Error('DUPLICATE_TAB');
           connection.tabs = tabs.map(tab => ({ ...tab,
