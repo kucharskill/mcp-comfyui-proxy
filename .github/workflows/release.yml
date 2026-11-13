@@ -1,0 +1,49 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+      - run: npm ci --ignore-scripts
+      - name: Prepare archive
+        id: pack
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+          if (pkg.private === true || !pkg.license || !pkg.repository || `v${pkg.version}` !== process.env.GITHUB_REF_NAME) {
+            throw new Error('Package metadata does not match this public release tag');
+          }
+          const packed = JSON.parse(execFileSync('npm', ['pack', '--ignore-scripts', '--json'], { encoding: 'utf8' }));
+          const archive = Array.isArray(packed) ? packed[0] : Object.values(packed)[0];
+          const allowed = /^(?:src\/[^/]+\.js|extension\/[^/]+\.js|README\.md|LICENSE|package\.json)$/;
+          if (archive.files.some(file => !allowed.test(file.path))) throw new Error('Unexpected files in npm archive');
+          const registered = await fetch(`https://registry.npmjs.org/${encodeURIComponent(pkg.name)}/${pkg.version}`);
+          if (registered.status !== 404 && !registered.ok) throw new Error(`Registry check failed: HTTP ${registered.status}`);
+          if (registered.ok && (await registered.json()).dist?.integrity !== archive.integrity) {
+            throw new Error('This npm version already exists with different archive contents');
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, `archive=${archive.filename}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `publish=${registered.status === 404}\n`);
+          JS
+      - if: steps.pack.outputs.publish == 'true'
+        run: npm publish "${{ steps.pack.outputs.archive }}" --ignore-scripts --access public --tag latest --provenance
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
