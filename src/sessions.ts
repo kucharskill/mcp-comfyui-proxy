@@ -9,6 +9,7 @@ import { backendHistory, backendInputsList, backendWorkflowList } from './backen
 import { backendUpload, backendDownload, type BackendFileType } from './files.js';
 import type { WorkflowMethod } from './browser.js';
 import { workflowPath } from './workflow.js';
+import { backendNodeInfo, type NodeInfoArgs } from './nodes.js';
 
 export function normalizeUrl(input: string) {
   const url = new URL(input);
@@ -119,6 +120,14 @@ export class Sessions {
     if (!session) throw new Error('SESSION_NOT_FOUND');
     const data = await backendWorkflowList(session.proxy.url);
     session.log.write('backend.workflow_list', { count: data.workflows.length });
+    return { session_id: sessionId, ...data };
+  }
+  async backendNodeInfo(sessionId: string, args: NodeInfoArgs) {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new Error('SESSION_NOT_FOUND');
+    const data = await backendNodeInfo(session.proxy.url, args);
+    session.log.write('backend.node_info', { mode: args.node_type ? 'definition' : 'search',
+      ...(data.nodes ? { count: data.nodes.length, total: data.total } : {}), ...('error' in data ? { error: data.error } : {}) });
     return { session_id: sessionId, ...data };
   }
   workflowRequest(workflowId: string, method: WorkflowMethod, workflow?: unknown, name?: string) {

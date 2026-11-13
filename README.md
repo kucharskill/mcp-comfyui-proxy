@@ -42,6 +42,7 @@ Do lokalnych testów uruchom `test-confy-server.cmd`. Skrypt przygotowuje ComfyU
 | `status` | opcjonalne `session_id` | Informacje o jednej sesji lub lista wszystkich, ze ścieżką `reverse_proxy_log_path`. Bez wartości cookies i poświadczeń. |
 | `backend_status` | opcjonalne `session_id` | Zadania przyjęte przez proxy danej sesji, także Run kliknięty w UI. Aktywne i zakończone w ostatnich 12 godzinach; zakończone wyniki są cache'owane. |
 | `backend_history` | opcjonalne `session_id` | Wszystkie zadania backendów, także spoza sesji proxy: aktywne i zakończone w ostatnich 12 godzinach. |
+| `backend_node_info` | `session_id`, opcjonalnie `query` albo `node_type` | Wyszukiwanie typów węzłów lub pełna natywna definicja jednego typu, z parametrami i listami dostępnych modeli. Wyszukiwanie ma `offset` i `limit`. |
 | `backend_inputs_list` | `session_id` | Oryginalna lista inputów backendu, z adresem proxy i `root_only` ustalanym na podstawie zwróconych ścieżek. Bez dodatkowej rekurencji i skanowania workflow. |
 | `backend_workflow_list` | `session_id` | Rekurencyjna lista zapisanych plików Workflow JSON, ze ścieżkami, rozmiarami i datami, bez pobierania grafów. |
 | `backend_upload` | `session_id`, `file`, opcjonalnie `name` | Wysyła lokalny plik wyłącznie do głównego input/. Zwraca faktyczne `path`, `type` i liczbę bajtów; kolizje obsługuje backend. |
@@ -128,6 +129,18 @@ Potwierdzenie ma postać `{"id":"7fa2c8d1-w1","accepted":true,"prompt_id":"..."}
 
 ## Stan backendu
 
+`backend_node_info` poznaje możliwości aktualnego backendu przez autoryzowane proxy sesji, bez CLI i bez otwartej strony. Nazwa typu to `node.type` w Workflow JSON (lub `class_type` w formacie wykonawczym API), nie ID instancji węzła.
+
+```js
+backend_node_info({session_id: "...", query: "checkpoint", limit: 5})
+backend_node_info({session_id: "...", node_type: "CheckpointLoaderSimple"})
+backend_node_info({session_id: "...", node_type: "KSampler"})
+```
+
+Bez `node_type` pobieramy bieżący `/object_info` do Node i wyszukujemy wszystkie słowa `query` bez rozróżniania wielkości liter w nazwie typu, nazwie ekranowej, kategorii, opisie i aliasach. Nie zwracamy agentowi całego katalogu ani list wyboru. Wynik zawiera `session_id`, `query`, `total`, `offset`, `next_offset` oraz `nodes`: zwięzłe wpisy `node_type`, `display_name`, `category`, `description` (do 300 znaków). Wyniki sortujemy po nazwie typu. Domyślnie zwracamy 30 pozycji, `limit` dopuszcza od 1 do 100. Kolejną stronę wskazuje `next_offset`; `null` oznacza koniec. Brak query pozwala przeglądać katalog stronami. Katalog jest pobierany na każde wyszukiwanie, bez cache i bez dopisywania plików na dysku.
+
+Z `node_type` wykonujemy jeden GET `/object_info/{typ}` z zakodowaną nazwą. Wynik zawiera `session_id`, `node_type` i pełną natywną `definition`, także dodatkowe pola backendu. Zachowujemy `input`, `input_order`, wyjścia, ustawienia parametrów i kompletne listy wyboru. Dostępne modele znajdują się w odpowiednich wejściach, np. `definition.input.required.ckpt_name[0]`. Są to wartości udostępnione przez dany węzeł, nie niezależny wykaz wszystkich modeli ani gwarancja zgodności modelu z grafem. Definicja opisuje typ węzła, a nie bieżące wartości konkretnej instancji w workflow. W tym trybie nie podajemy `query` ani paginacji. Nieznany typ zwraca błąd `NODE_TYPE_NOT_FOUND`, a błędna odpowiedź backendu `BACKEND_INVALID_NODE_INFO`. Nie instalujemy węzłów ani modeli i nie uruchamiamy generowania.
+
 `backend_workflow_list({"session_id":"..."})` wykonuje jeden GET `/userdata?dir=workflows&recurse=true&full_info=true` przez proxy z zapamiętaną autoryzacją sesji. Nie wymaga połączonej strony. Wynik ma `session_id` oraz `workflows`: listę plików z `path`, `size`, `modified` i opcjonalnym `created`. Ścieżki uzupełniamy o workflows/, aby zgadzały się z `status.workflows_opened` i nadawały bezpośrednio do `workflow_open`. Rozmiary są w bajtach, daty to Unix w milisekundach z backendu. Zwracamy tylko pliki `.json`, bez pobierania ich zawartości ani dodatkowych requestów o metadane. Katalogi wynikają ze ścieżek plików; nie listujemy pustych katalogów. Brak endpointu, błąd autoryzacji i nieprawidłowa odpowiedź są jawnymi błędami, a nie pustą listą. Lista dotyczy zapisanych plików; niezapisane zakładki pokazuje `status.workflows_opened`.
 
 `backend_inputs_list({"session_id":"..."})` wykonuje jeden GET `/internal/files/input` przez proxy z autoryzacją sesji. Zwraca `session_id`, `proxy_url`, `root_only` i `files`: oryginalne ciągi backendu w oryginalnej kolejności, np. `["example.png [input]"]`. `root_only` wynosi `false`, jeżeli choć jedna zwrócona ścieżka zawiera `/` lub `\`; w przeciwnym razie, także dla pustej listy, wynosi `true`. Opisuje zawartość odpowiedzi, nie gwarantuje kompletności listy. Dzięki temu podfoldery zwrócone przez przyszłą wersję backendu będą widoczne bez zmian w MCP. Nie dodaje dat, rozmiarów ani typów na podstawie rozszerzeń. Nie sprawdza plików osobnymi requestami, nie przeszukuje podfolderów ani zapisanych grafów i nie wymaga otwartej strony. Błąd HTTP lub nieprawidłowa odpowiedź są błędem narzędzia. Do pobrania służy `backend_download`: przekazujemy ścieżkę bez końcowego ` [input]`. MCP sam rozdziela podfolder i nazwę oraz koduje parametry requestu.
@@ -174,6 +187,7 @@ Download wymaga `session_id`, zdalnego `path` i bezwzględnego lokalnego `file`.
 - `src/log.ts`: zwięzły log diagnostyczny sesji.
 - `src/ports.ts`: zapamiętywanie pierwszego portu proxy dla backendu.
 - `src/backend.ts`: odczyt metadanych kolejki, historii z 12 godzin, listy inputów i zapisanych workflow.
+- `src/nodes.ts`: wyszukiwanie typów węzłów i natywne definicje przez object_info.
 - `src/files.ts`: upload i strumieniowy download plików przez proxy sesji.
 - `extension/bridge.js`: operacje edytora i komunikacja WebSocket.
 - `extension/validation.js`: walidacja kandydata przez natywne funkcje frontendu, przed podmianą.

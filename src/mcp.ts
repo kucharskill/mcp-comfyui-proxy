@@ -19,6 +19,7 @@ export function createMcp(sessions: Sessions, activity: () => void = () => {}) {
     status: ({ session_id }) => result(() => sessions.status(session_id)),
     backend_status: ({ session_id }) => result(() => sessions.backendStatus(session_id)),
     backend_history: ({ session_id }) => result(() => sessions.backendHistory(session_id)),
+    backend_node_info: ({ session_id, ...args }) => result(() => sessions.backendNodeInfo(session_id, args)),
     backend_inputs_list: ({ session_id }) => result(() => sessions.backendInputsList(session_id)),
     backend_workflow_list: args => result(() => sessions.backendWorkflowList(args.session_id)),
     backend_upload: args => result(() => sessions.backendUpload(args.session_id, args.file, args.name)),
