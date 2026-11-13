@@ -1,21 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer, type Server } from 'node:http';
+import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { Sessions } from '../src/sessions.ts';
-import { startMcp } from '../src/mcp.ts';
+import { Sessions } from '../src/sessions.js';
+import { startMcp } from '../src/mcp.js';
 
-async function listen(server: Server) {
+async function listen(server) {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const address = server.address(); assert(address && typeof address !== 'string');
   return `http://127.0.0.1:${address.port}/`;
 }
-async function close(server: Server) {
-  server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+async function close(server) {
+  server.closeAllConnections(); await new Promise(resolve => server.close(() => resolve()));
 }
-const text = (reply: Awaited<ReturnType<Client['callTool']>>) => {
-  assert.equal(reply.content[0].type, 'text'); return (reply.content[0] as { text: string }).text;
+const text = (reply) => {
+  assert.equal(reply.content[0].type, 'text'); return (reply.content[0]).text;
 };
 
 test('node discovery shares a session cache across queries and pages; upload clears catalog and exact definitions', async t => {
@@ -27,19 +27,19 @@ test('node discovery shares a session cache across queries and pages; upload cle
     output: ['MODEL', 'CLIP', 'VAE'], output_name: ['model', 'clip', 'vae'], output_is_list: [false, false, false],
     is_input_list: false, output_node: false, api_node: false,
     search_aliases: ['load weights'], custom_future_flag: { preserve: true } };
-  const catalog: Record<string, unknown> = {
+  const catalog = {
     ZSampler: { input: {}, output: ['LATENT'], category: 'sampling', description: 'z'.repeat(5000) },
     [specialType]: definition,
     AImage: { input: {}, output: ['IMAGE'], display_name: null, category: 'image', description: null, search_aliases: null },
   };
-  const paths: string[] = [];
+  const paths = [];
   let uploadStatus = 200;
   const upstream = createServer((req, res) => {
     if (req.url === '/base/') { res.setHeader('set-cookie', 'sid=node-cookie; HttpOnly; Path=/base'); res.end('backend'); return; }
     if (req.url === '/base/auth') { res.end('ok'); return; }
     assert.equal(req.headers.authorization, authorization);
     assert.equal(req.headers.cookie, 'sid=node-cookie');
-    paths.push(req.url!); res.setHeader('content-type', 'application/json');
+    paths.push(req.url); res.setHeader('content-type', 'application/json');
     if (req.url === '/base/object_info') res.end(JSON.stringify(catalog));
     else if (req.url === '/base/upload/image' && req.method === 'POST') { req.resume(); res.statusCode = uploadStatus; res.end('{"name":"new.png","subfolder":"","type":"input"}'); }
     else if (req.url === '/base/object_info/' + encodeURIComponent(specialType)) res.end(JSON.stringify({ [specialType]: definition }));
@@ -48,19 +48,19 @@ test('node discovery shares a session cache across queries and pages; upload cle
   const sessions = new Sessions(async () => {}, 1000, null), app = await startMcp(0, sessions);
   const client = new Client({ name: 'node-info-test', version: '1' });
   t.after(async () => { await client.close(); await app.close(); await close(upstream); });
-  const session = await sessions.connect(new URL('base/', await listen(upstream)).href) as { session_id: string; proxy_url: string };
+  const session = await sessions.connect(new URL('base/', await listen(upstream)).href);
   await fetch(session.proxy_url + 'auth', { headers: { authorization } });
   await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
-  async function call(args: Record<string, unknown>) {
+  async function call(args) {
     const reply = await client.callTool({ name: 'backend_node_info', arguments: { session_id: session.session_id, ...args } });
     assert(!reply.isError, text(reply)); return JSON.parse(text(reply));
   }
   const search = await call({ query: 'LOAD weights' });
   assert.equal(search.total, 1); assert.equal(search.next_offset, null);
-  assert.deepEqual(search.nodes.map((node: any) => node.node_type), [specialType]);
+  assert.deepEqual(search.nodes.map((node) => node.node_type), [specialType]);
   assert(!JSON.stringify(search).includes('safetensors'));
   const first = await call({ limit: 2 });
-  assert.deepEqual(first.nodes.map((node: any) => node.node_type), ['AImage', specialType]);
+  assert.deepEqual(first.nodes.map((node) => node.node_type), ['AImage', specialType]);
   assert.equal(first.nodes[0].display_name, 'AImage'); assert.equal(first.nodes[0].description, '');
   assert.equal(first.next_offset, 2); assert.equal(first.total, 3);
   const second = await call({ offset: first.next_offset, limit: 2 });
@@ -108,7 +108,7 @@ test('node reads deduplicate concurrent calls, retry transient failures and star
   const sessions = new Sessions(async () => {}, 1000, null);
   t.after(async () => { await sessions.close(); await close(upstream); });
   const url = await listen(upstream);
-  const first = await sessions.connect(url) as { session_id: string; proxy_url: string };
+  const first = await sessions.connect(url);
   const args = { node_type: 'Example', offset: 0, limit: 30 };
   const results = await Promise.all(Array.from({ length: 8 }, () => sessions.backendNodeInfo(first.session_id, args)));
   assert(results.every(result => result.definition?.description === '1')); assert.equal(calls, 2);
@@ -120,7 +120,7 @@ test('node reads deduplicate concurrent calls, retry transient failures and star
   assert.equal((await sessions.backendNodeInfo(first.session_id, args)).definition?.description, '2');
   assert.equal(calls, afterAuth + 1, 'Changed Authorization must invalidate the old cache');
   catalogVersion = 3;
-  const second = await sessions.connect(url) as { session_id: string };
+  const second = await sessions.connect(url);
   const beforeReconnectRead = calls;
   assert.equal((await sessions.backendNodeInfo(second.session_id, args)).definition?.description, '3');
   assert.equal(calls, beforeReconnectRead + 1);
@@ -142,7 +142,7 @@ test('node info rejects bad arguments before backend requests and reports HTTP, 
   const sessions = new Sessions(async () => {}, 1000, null), app = await startMcp(0, sessions);
   const client = new Client({ name: 'node-errors-test', version: '1' });
   t.after(async () => { await client.close(); await app.close(); await close(upstream); });
-  const session = await sessions.connect(await listen(upstream)) as { session_id: string };
+  const session = await sessions.connect(await listen(upstream));
   await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
   for (const args of [{ node_type: '.' }, { node_type: '..' }, { node_type: '' },
     { node_type: 'X', query: 'x' }, { node_type: 'X', offset: 2 }, { node_type: 'X', limit: 1 },

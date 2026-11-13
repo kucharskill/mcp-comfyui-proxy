@@ -5,11 +5,12 @@ import { copyFile, stat, unlink } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import * as z from 'zod/v4';
-import { readJson } from './backend.ts';
+import { readJson } from './backend.js';
 
-export type BackendFileType = 'input' | 'output' | 'temp';
+/** @typedef {'input' | 'output' | 'temp'} BackendFileType */
 
-function relativePath(value: string) {
+/** @param {string} value */
+function relativePath(value) {
   const normalized = value.replace(/\\/g, '/');
   if (!normalized || normalized.startsWith('/') || /^[a-z]:/i.test(normalized)
     || normalized.includes('\0') || normalized.split('/').some(part => part === '..' || part === '.')) {
@@ -18,13 +19,15 @@ function relativePath(value: string) {
   return normalized.replace(/\/+$/g, '');
 }
 
-function filename(value: string) {
+/** @param {string} value */
+function filename(value) {
   const name = relativePath(value);
   if (name.includes('/')) throw new Error('INVALID_BACKEND_FILENAME');
   return name;
 }
 
-export async function backendUpload(proxyUrl: string, file: string, name?: string) {
+/** @param {string} proxyUrl @param {string} file @param {string} [name] */
+export async function backendUpload(proxyUrl, file, name) {
   if (!path.isAbsolute(file)) throw new Error('ABSOLUTE_LOCAL_FILE_REQUIRED');
   const requestedName = filename(name ?? path.basename(file));
   const info = await stat(file);
@@ -42,20 +45,21 @@ export async function backendUpload(proxyUrl: string, file: string, name?: strin
   return { file, path: actualName, type: uploaded.data.type, bytes: info.size };
 }
 
-export async function backendDownload(proxyUrl: string, remotePath: string, file: string, type: BackendFileType = 'input') {
+/** @param {string} proxyUrl @param {string} remotePath @param {string} file @param {BackendFileType} [type] */
+export async function backendDownload(proxyUrl, remotePath, file, type = 'input') {
   if (!path.isAbsolute(file)) throw new Error('ABSOLUTE_LOCAL_FILE_REQUIRED');
   const normalized = relativePath(remotePath);
   const split = normalized.lastIndexOf('/');
   const url = new URL('view', proxyUrl);
   url.search = new URLSearchParams({ type, filename: normalized.slice(split + 1), subfolder: split < 0 ? '' : normalized.slice(0, split) }).toString();
-  let response: Response;
+  let response;
   try { response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(120_000) }); }
   catch { throw new Error('BACKEND_UNREACHABLE'); }
   if (!response.ok) { await response.body?.cancel(); throw new Error(`BACKEND_HTTP_${response.status}`); }
   if (!response.body) throw new Error('BACKEND_EMPTY_RESPONSE');
   const temp = `${file}.mcp-${randomUUID()}.tmp`;
   try {
-    await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream<Uint8Array>), createWriteStream(temp, { flags: 'wx' }));
+    await pipeline(Readable.fromWeb(response.body), createWriteStream(temp, { flags: 'wx' }));
     await copyFile(temp, file, constants.COPYFILE_EXCL);
     return { file, path: normalized, type, bytes: (await stat(temp)).size };
   } finally { await unlink(temp).catch(() => {}); }

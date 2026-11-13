@@ -6,22 +6,22 @@ test('frontend validation refreshes before configuring a detached graph and neve
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'LiteGraph');
   Object.defineProperty(globalThis, 'LiteGraph', { configurable: true, value: { registered_node_types: { Image: {}, Model: {}, Source: {}, Sink: {} } } });
   t.after(() => { if (previous) Object.defineProperty(globalThis, 'LiteGraph', previous); else Reflect.deleteProperty(globalThis, 'LiteGraph'); });
-  const events: string[] = [], catalog = new Set<string>();
+  const events = [], catalog = new Set();
   class Graph {
-    nodes: any[] = []; subgraphs = new Map();
-    configure(data: any) { events.push('configure'); assert.notEqual(data.id, 'original-id'); this.nodes = structuredClone(data.nodes); return false; }
+    nodes = []; subgraphs = new Map();
+    configure(data) { events.push('configure'); assert.notEqual(data.id, 'original-id'); this.nodes = structuredClone(data.nodes); return false; }
     clear() { events.push('clear'); this.nodes = []; }
   }
   const rootGraph = new Graph(); rootGraph.nodes = [{ id: 99, type: 'Source', unchanged: true }];
   const app = { rootGraph, reloadNodeDefs: async () => { events.push('refresh'); catalog.add('uploaded.png'); } };
   const native = {
-    validateComfyWorkflow: async (data: any, error: (message: string) => void) => {
+    validateComfyWorkflow: async (data, error) => {
       events.push('schema');
       if (!Array.isArray(data.nodes)) { error('Invalid node array'); return null; }
       return data;
     },
-    scanAllModelCandidates: (graph: Graph) => graph.nodes.filter(node => node.type === 'Model').map(node => ({ nodeId: node.id, name: 'model.safetensors', widgetName: 'model', isMissing: true })),
-    scanAllMediaCandidates: (graph: Graph) => graph.nodes.filter(node => node.type === 'Image').map(node => ({ nodeId: node.id, name: node.file, widgetName: 'image', isMissing: catalog.has(node.file) ? false : node.file === 'pending.png' ? undefined : true })),
+    scanAllModelCandidates: (graph) => graph.nodes.filter(node => node.type === 'Model').map(node => ({ nodeId: node.id, name: 'model.safetensors', widgetName: 'model', isMissing: true })),
+    scanAllMediaCandidates: (graph) => graph.nodes.filter(node => node.type === 'Image').map(node => ({ nodeId: node.id, name: node.file, widgetName: 'image', isMissing: catalog.has(node.file) ? false : node.file === 'pending.png' ? undefined : true })),
     verifyMediaCandidates: async () => { events.push('verify'); },
   };
   const validate = createWorkflowValidator(app, async () => native);
@@ -35,7 +35,7 @@ test('frontend validation refreshes before configuring a detached graph and neve
   assert.equal(invalidSchema.errors[0].code, 'WORKFLOW_SCHEMA'); assert.deepEqual(events, ['schema']);
   const missing = await validate({ nodes: [{ id: 1, type: 'Image', file: 'missing.png' }, { id: 2, type: 'Model' }], links: [] });
   assert.equal(missing.valid, false);
-  assert.deepEqual(missing.errors.map((issue: any) => issue.code), ['MODEL_MISSING', 'REFERENCE_MISSING']);
+  assert.deepEqual(missing.errors.map((issue) => issue.code), ['MODEL_MISSING', 'REFERENCE_MISSING']);
   const pending = await validate({ nodes: [{ id: 1, type: 'Image', file: 'pending.png' }], links: [] });
   assert.equal(pending.errors[0].code, 'RESOURCE_UNVERIFIED'); assert.equal(events.at(-1), 'clear');
   const muted = await validate({ nodes: [{ id: 1, type: 'Model', mode: 4 }], links: [] });
@@ -50,7 +50,7 @@ test('frontend validation refreshes before configuring a detached graph and neve
 
 test('subgraph interfaces are valid endpoints and detached node factories are restored on success and failure', async t => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'LiteGraph');
-  const existing = function Existing() {}, registry: Record<string, any> = { Image: {}, definition: existing };
+  const existing = function Existing() {}, registry = { Image: {}, definition: existing };
   Object.defineProperty(globalThis, 'LiteGraph', { configurable: true, value: { registered_node_types: registry } });
   t.after(() => { if (previous) Object.defineProperty(globalThis, 'LiteGraph', previous); else Reflect.deleteProperty(globalThis, 'LiteGraph'); });
   let throws = false, cleared = 0;
@@ -59,8 +59,8 @@ test('subgraph interfaces are valid endpoints and detached node factories are re
     configure() { assert.notEqual(registry.definition, existing); new registry.definition(); if (throws) throw new Error('Configure failed'); return false; }
     clear() { cleared++; }
   }
-  class SubgraphNode { constructor(graph: Graph, definition: any, data: any) { assert.ok(graph instanceof Graph); assert.equal(definition, graph.subgraphs.get('definition')); assert.deepEqual(data, {}); } }
-  const native = { validateComfyWorkflow: async (data: any) => data, SubgraphNode,
+  class SubgraphNode { constructor(graph, definition, data) { assert.ok(graph instanceof Graph); assert.equal(definition, graph.subgraphs.get('definition')); assert.deepEqual(data, {}); } }
+  const native = { validateComfyWorkflow: async (data) => data, SubgraphNode,
     scanAllModelCandidates: () => [], scanAllMediaCandidates: () => [] };
   const validate = createWorkflowValidator({ rootGraph: new Graph(), reloadNodeDefs: async () => true }, async () => native);
   const graph = { nodes: [], links: [], definitions: { subgraphs: [{ id: 'definition', inputNode: { id: -10 }, outputNode: { id: -20 },
@@ -81,7 +81,7 @@ test('frontend validator fails closed on refresh/verification failures and clear
     configure() { configured++; return false; }
     clear() { cleared++; }
   }
-  const native = { validateComfyWorkflow: async (data: any) => data,
+  const native = { validateComfyWorkflow: async (data) => data,
     scanAllModelCandidates: () => [], scanAllMediaCandidates: () => [{ nodeId: 1, name: 'pending.png', isMissing: undefined }],
     verifyMediaCandidates: async () => { throw new Error('Verification failed'); },
   };

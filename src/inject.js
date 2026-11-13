@@ -1,13 +1,12 @@
 import { readFile } from 'node:fs/promises';
-import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { createProxyServer } from 'httpxy';
 import { responseInterceptor } from 'http-proxy-middleware';
-import { describeUrl, type LogEvent } from './log.ts';
+import { describeUrl } from './log.js';
 
 export const scriptPath = '/_comfy_mcp/bridge.js';
 export const validationPath = '/_comfy_mcp/validation.js';
 
-export async function serveScript(req: IncomingMessage, res: ServerResponse, log: LogEvent) {
+/** @param {import('node:http').IncomingMessage} req @param {import('node:http').ServerResponse} res @param {import('./log.js').LogEvent} log */
+export async function serveScript(req, res, log) {
   if (!['GET', 'HEAD'].includes(req.method ?? '')) { res.writeHead(405, { Allow: 'GET, HEAD' }).end(); return; }
   try {
     const filename = new URL(req.url ?? '/', 'http://local').pathname === validationPath ? 'validation.js' : 'bridge.js';
@@ -21,8 +20,9 @@ export async function serveScript(req: IncomingMessage, res: ServerResponse, log
   }
 }
 
-export function attachInjection(proxy: ReturnType<typeof createProxyServer>, log: LogEvent, onPrompt: (id: string) => void = () => {}) {
-  const intercepted = new WeakMap<IncomingMessage, 'html' | 'prompt'>();
+/** @param {ReturnType<import('httpxy').createProxyServer>} proxy @param {import('./log.js').LogEvent} log @param {(id: string) => void} [onPrompt] */
+export function attachInjection(proxy, log, onPrompt = () => {}) {
+  const intercepted = new WeakMap();
   // proxyReq exposes this request's options. Select interception after seeing headers,
   // before httpxy's response handler runs; non-HTML responses keep normal streaming.
   proxy.on('proxyReq', (outgoing, req, _res, options) => {

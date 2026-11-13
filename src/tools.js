@@ -1,8 +1,8 @@
-import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
+import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import path from 'node:path';
-import { serverInfo } from './settings.ts';
-import { nodeInfoArgs } from './nodes.ts';
+import { serverInfo } from './settings.js';
+import { nodeInfoArgs } from './nodes.js';
 
 const sessionId = z.string().min(1).describe('Backend connection ID returned by connect. Selects the backend and its stored authentication (cookies/Authorization). Not a workflow ID.');
 const file = z.string().refine(value => path.isAbsolute(value), 'Use an absolute local file path');
@@ -26,18 +26,23 @@ export const definitions = {
   workflow_download: { description: 'Activate the exact tab and write its current standard ComfyUI Workflow JSON, including unsaved edits, to an absolute local file. Returns a compact summary. Does not save to backend or generate.', inputSchema: z.strictObject({ ...target, file, overwrite: z.boolean().default(false) }) },
   workflow_upload: { description: 'Parse standard Workflow JSON from an absolute local file, then refresh the target page node catalog and validate the candidate in a detached frontend graph (schema, links, missing nodes/models/media). Validation errors return a compact issue list without activating or replacing the target tab. Only after validation succeeds, activate the exact tab and replace its graph. Frontend checks are preliminary; run still performs backend validation. Does not save or generate. No snapshot token; overwrites current edits.', inputSchema: z.strictObject({ ...target, file }) },
 };
-export type ToolName = keyof typeof definitions;
-export type ToolArgs<K extends ToolName> = z.output<(typeof definitions)[K]['inputSchema']>;
-export type ToolHandlers = { [K in ToolName]: (args: ToolArgs<K>) => Promise<CallToolResult> };
-export type ToolExecutor = <K extends ToolName>(name: K, args: ToolArgs<K>, signal: AbortSignal) => Promise<CallToolResult>;
 
-export function createToolServer(execute: ToolExecutor) {
+/** @typedef {keyof typeof definitions} ToolName */
+/**
+ * @template {ToolName} K
+ * @typedef {z.output<(typeof definitions)[K]['inputSchema']>} ToolArgs
+ */
+/** @typedef {{[K in ToolName]: (args: ToolArgs<K>) => Promise<import('@modelcontextprotocol/server').CallToolResult>}} ToolHandlers */
+/** @typedef {<K extends ToolName>(name: K, args: ToolArgs<K>, signal: AbortSignal) => Promise<import('@modelcontextprotocol/server').CallToolResult>} ToolExecutor */
+
+/** @param {ToolExecutor} execute */
+export function createToolServer(execute) {
   const mcp = new McpServer(serverInfo);
-  function register<K extends ToolName>(name: K) {
+  function register(name) {
     const definition = definitions[name];
-    mcp.registerTool<z.ZodObject, z.ZodObject>(name, { ...definition, inputSchema: definition.inputSchema },
-      (args, context) => execute(name, args as ToolArgs<K>, context.mcpReq.signal));
+    mcp.registerTool(name, { ...definition, inputSchema: definition.inputSchema },
+      (args, context) => execute(name, args, context.mcpReq.signal));
   }
-  (Object.keys(definitions) as ToolName[]).forEach(register);
+  (Object.keys(definitions)).forEach(register);
   return mcp;
 }

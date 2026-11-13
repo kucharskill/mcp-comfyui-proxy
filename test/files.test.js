@@ -6,14 +6,14 @@ import { mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { Sessions } from '../src/sessions.ts';
-import { startMcp } from '../src/mcp.ts';
+import { Sessions } from '../src/sessions.js';
+import { startMcp } from '../src/mcp.js';
 
 test('backend transfers use session auth, native collision names and type/path without URLs or overwrite options', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'comfy-transfer-'));
   const authorization = 'Basic ' + Buffer.from('transfer-user:transfer-secret').toString('base64');
-  const stored = new Map<string, Buffer>();
-  const seen: { type: string; filename: string; subfolder: string }[] = [];
+  const stored = new Map();
+  const seen = [];
   let requests = 0;
   const upstream = createServer(async (req, res) => {
     if (req.url === '/base/') { res.end('backend'); return; }
@@ -21,26 +21,26 @@ test('backend transfers use session auth, native collision names and type/path w
     requests++;
     if (req.headers.authorization !== authorization || !req.headers.cookie?.includes('sid=transfer-cookie')) { res.writeHead(401).end(); return; }
     if (req.url === '/base/upload/image') {
-      const chunks: Buffer[] = [];
+      const chunks = [];
       for await (const chunk of req) chunks.push(Buffer.from(chunk));
       const post = await new Request('http://local/upload/image', {
-        method: 'POST', headers: { 'content-type': req.headers['content-type']! }, body: new Uint8Array(Buffer.concat(chunks)),
+        method: 'POST', headers: { 'content-type': req.headers['content-type']}, body: new Uint8Array(Buffer.concat(chunks)),
       }).formData();
       assert.equal(post.get('overwrite'), null); assert.equal(post.get('type'), 'input');
       assert.equal(post.get('subfolder'), null);
-      const image = post.get('image') as File, subfolder = String(post.get('subfolder') ?? '');
+      const image = post.get('image'), subfolder = String(post.get('subfolder') ?? '');
       const bytes = Buffer.from(await image.arrayBuffer());
       const ext = path.extname(image.name), stem = image.name.slice(0, image.name.length - ext.length);
       let name = image.name, counter = 1;
       const key = () => `input/${subfolder ? subfolder + '/' : ''}${name}`;
-      while (stored.has(key()) && !stored.get(key())!.equals(bytes)) name = `${stem} (${counter++})${ext}`;
+      while (stored.has(key()) && !stored.get(key()).equals(bytes)) name = `${stem} (${counter++})${ext}`;
       stored.set(key(), bytes);
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ name, subfolder, type: 'input', asset: { secret: 'ignored-metadata' } })); return;
     }
     if (req.url?.startsWith('/base/view?')) {
       const params = new URL(req.url, 'http://local').searchParams;
-      const type = params.get('type')!, filename = params.get('filename')!, subfolder = params.get('subfolder')!;
+      const type = params.get('type'), filename = params.get('filename'), subfolder = params.get('subfolder');
       seen.push({ type, filename, subfolder });
       const bytes = stored.get(`${type}/${subfolder ? subfolder + '/' : ''}${filename}`);
       if (!bytes) { res.writeHead(404).end(); return; }
@@ -54,23 +54,23 @@ test('backend transfers use session auth, native collision names and type/path w
   const client = new Client({ name: 'transfer-test', version: '1' });
   t.after(async () => {
     await client.close(); await app.close(); upstream.closeAllConnections();
-    await new Promise<void>(resolve => upstream.close(() => resolve())); await rm(dir, { recursive: true, force: true });
+    await new Promise(resolve => upstream.close(() => resolve())); await rm(dir, { recursive: true, force: true });
   });
-  const session = await sessions.connect(`http://127.0.0.1:${address.port}/base/`) as { session_id: string; proxy_url: string };
+  const session = await sessions.connect(`http://127.0.0.1:${address.port}/base/`);
   await fetch(session.proxy_url + 'login', { headers: { authorization } });
   await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
   const tools = (await client.listTools()).tools;
   for (const name of ['backend_upload', 'backend_download']) {
-    const schema = tools.find(tool => tool.name === name)!.inputSchema;
-    const properties = schema.properties as Record<string, { description?: string }>;
-    assert.match(properties.session_id.description!, /authentication.*Not a workflow ID/);
+    const schema = tools.find(tool => tool.name === name).inputSchema;
+    const properties = schema.properties;
+    assert.match(properties.session_id.description, /authentication.*Not a workflow ID/);
     assert(!('overwrite' in properties)); assert(!('url' in properties));
     if (name === 'backend_upload') assert(!('subfolder' in properties));
   }
-  const call = async (name: string, args: Record<string, unknown>) => {
+  const call = async (name, args) => {
     const reply = await client.callTool({ name, arguments: { session_id: session.session_id, ...args } });
     assert(!reply.isError, JSON.stringify(reply));
-    return JSON.parse((reply.content as { text: string }[])[0].text);
+    return JSON.parse((reply.content)[0].text);
   };
   const file = path.join(dir, 'source.bin'), bytes = Buffer.alloc(256 * 1024, 0xab);
   await writeFile(file, bytes);
@@ -90,7 +90,7 @@ test('backend transfers use session auth, native collision names and type/path w
     stored.set(`${type}/movies/render #1.mp4`, bytes);
     const result = await call('backend_download', { path: 'movies/render #1.mp4', type, file: path.join(dir, type + '.mp4') });
     assert.equal(result.type, type); assert.deepEqual(await readFile(result.file), bytes);
-    assert.equal(seen.at(-1)!.type, type);
+    assert.equal(seen.at(-1).type, type);
   }
   const existing = await client.callTool({ name: 'backend_download', arguments: { session_id: session.session_id, path: uploaded.path, file: target } });
   assert(existing.isError); assert.equal(await readFile(target, 'utf8'), 'different');
@@ -108,7 +108,7 @@ test('backend transfers use session auth, native collision names and type/path w
   await assert.rejects(sessions.backendDownload('unknown', 'source.bin', target), /SESSION_NOT_FOUND/);
   assert.equal(requests, before);
   assert(!(await readdir(dir)).some(name => name.includes('.mcp-')));
-  const other = await sessions.connect(`http://127.0.0.1:${address.port}/base/other/`) as { session_id: string };
+  const other = await sessions.connect(`http://127.0.0.1:${address.port}/base/other/`);
   await assert.rejects(sessions.backendDownload(other.session_id, 'source.bin', path.join(dir, 'unauthorized.bin')), /BACKEND_HTTP_401/);
 });
 
@@ -126,9 +126,9 @@ test('download removes partial files and reports redirects and malformed upload 
   const sessions = new Sessions(async () => {}, 1000, null);
   t.after(async () => {
     await sessions.close(); upstream.closeAllConnections();
-    await new Promise<void>(resolve => upstream.close(() => resolve())); await rm(dir, { recursive: true, force: true });
+    await new Promise(resolve => upstream.close(() => resolve())); await rm(dir, { recursive: true, force: true });
   });
-  const session = await sessions.connect(`http://127.0.0.1:${address.port}/`) as { session_id: string };
+  const session = await sessions.connect(`http://127.0.0.1:${address.port}/`);
   await assert.rejects(sessions.backendDownload(session.session_id, 'partial.bin', path.join(dir, 'partial.bin')));
   await assert.rejects(sessions.backendDownload(session.session_id, 'redirect', path.join(dir, 'redirect.bin')), /BACKEND_HTTP_302/);
   assert.deepEqual(await readdir(dir), []);

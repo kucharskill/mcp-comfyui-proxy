@@ -1,20 +1,22 @@
 import { createServer } from 'node:http';
 import { NodeStreamableHTTPServerTransport, localhostHostValidation, localhostOriginValidation } from '@modelcontextprotocol/node';
-import { Sessions } from './sessions.ts';
-import { workflowResultSchema, runResultSchema, summary, readWorkflow, writeWorkflow } from './workflow.ts';
-import { createToolServer, type ToolHandlers } from './tools.ts';
-import { serverInfo } from './settings.ts';
+import { Sessions } from './sessions.js';
+import { workflowResultSchema, runResultSchema, summary, readWorkflow, writeWorkflow } from './workflow.js';
+import { createToolServer } from './tools.js';
+import { serverInfo } from './settings.js';
 
-export function createMcp(sessions: Sessions, activity: () => void = () => {}) {
-  const result = async (action: () => unknown) => {
+/** @param {Sessions} sessions @param {() => void} [activity] */
+export function createMcp(sessions, activity = () => {}) {
+  const result = async (action) => {
     try {
       const data = await action();
       return { ...(data && typeof data === 'object' && ('error' in data || 'accepted' in data && data.accepted === false) ? { isError: true } : {}),
-        content: [{ type: 'text' as const, text: JSON.stringify(data) }] };
+        content: [{ type: 'text', text: JSON.stringify(data) }] };
     }
-    catch (error) { return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : 'REQUEST_FAILED' }] }; }
+    catch (error) { return { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : 'REQUEST_FAILED' }] }; }
   };
-  const handlers: ToolHandlers = {
+  /** @type {import('./tools.js').ToolHandlers} */
+  const handlers = {
     connect: ({ url }) => result(() => sessions.connect(url)),
     status: ({ session_id }) => result(() => sessions.status(session_id)),
     backend_status: ({ session_id }) => result(() => sessions.backendStatus(session_id)),
@@ -49,11 +51,12 @@ export function createMcp(sessions: Sessions, activity: () => void = () => {}) {
   });
 }
 
+/** @param {number} [port] @param {Sessions} [sessions] @param {number} [idleMs] */
 export async function startMcp(port = 37861, sessions = new Sessions(), idleMs = 30 * 60 * 1000) {
-  let timer: NodeJS.Timeout;
-  let closing: Promise<void> | undefined;
-  let finish: () => void;
-  const closed = new Promise<void>(resolve => { finish = resolve; });
+  let timer;
+  let closing;
+  let finish;
+  const closed = new Promise(resolve => { finish = resolve; });
   const activity = () => {
     if (closing) return;
     clearTimeout(timer);
@@ -77,7 +80,7 @@ export async function startMcp(port = 37861, sessions = new Sessions(), idleMs =
     try { await mcp.connect(transport); await transport.handleRequest(req, res); }
     catch { if (!res.headersSent) res.writeHead(500); res.end(); }
   });
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('MCP_LISTEN_FAILED');
   function close() {
@@ -85,7 +88,7 @@ export async function startMcp(port = 37861, sessions = new Sessions(), idleMs =
       clearTimeout(timer);
       await sessions.close();
       server.closeAllConnections();
-      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
       finish();
     })();
   }

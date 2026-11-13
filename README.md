@@ -1,10 +1,10 @@
 # ComfyUI MCP proxy
 
-Wspólny serwer HTTP oraz lokalny CLI stdio w TypeScript. Poprzednia implementacja pozostaje w historii Git.
+Wspólny serwer HTTP oraz lokalny CLI stdio w JavaScript z opisami typów JSDoc. Poprzednia implementacja pozostaje w historii Git.
 
 ## Uruchomienie
 
-Wymagany Node.js 24.12 lub nowszy. Node uruchamia źródła TypeScript bezpośrednio, bez kompilatora i procesu budowania.
+Wymagany Node.js 24.12 lub nowszy. Node uruchamia źródła JavaScript bezpośrednio, bez kompilatora i procesu budowania. JSDoc opisuje typy dla edytora; walidację danych podczas działania zapewniają istniejące schematy Zod.
 
 ```powershell
 cd E:\mpc\confyui
@@ -20,12 +20,12 @@ Opcjonalnie ustaw `COMFY_MCP_PORT`. Serwer i proxy nasłuchują wyłącznie na `
 Po `npm ci` zarejestruj CLI w Codexie:
 
 ```powershell
-codex mcp add comfyui -- node E:/mpc/confyui/src/stdio.ts
+codex mcp add comfyui -- node E:/mpc/confyui/src/stdio.js
 ```
 
-Konfiguracja klienta używa polecenia `node` z bezwzględną ścieżką do `src/stdio.ts`; katalog roboczy klienta może być dowolny. Bez globalnego instalowania paczek. Lokalny skrypt npm to `npm run --silent start:stdio`, a paczka ma także wejście CLI `comfyui-mcp`. Dla dłuższych transferów ustaw w kliencie timeout wywołania na co najmniej 180 sekund (`tool_timeout_sec = 180` w konfiguracji Codexa).
+Konfiguracja klienta używa polecenia `node` z bezwzględną ścieżką do `src/stdio.js`; katalog roboczy klienta może być dowolny. Bez globalnego instalowania paczek. Lokalny skrypt npm to `npm run --silent start:stdio`, a paczka ma także wejście CLI `comfyui-mcp`. Dla dłuższych transferów ustaw w kliencie timeout wywołania na co najmniej 180 sekund (`tool_timeout_sec = 180` w konfiguracji Codexa).
 
-CLI odpowiada na `initialize`, `ping` i `tools/list` bez połączeń HTTP, tworzenia sesji i uruchamiania serwera. SDK waliduje argumenty lokalnie. Nazwy, opisy i schematy wszystkich narzędzi pochodzą z jednego modułu `src/tools.ts`, współdzielonego z HTTP. Nie ma drugiej listy ani kopii opisów. Pierwsze poprawne `tools/call`, także `status`, sprawdza `GET /health`, w razie braku nasłuchu uruchamia niezależny proces HTTP i czeka na gotowość. Właściwa operacja, w tym obsługa lokalnych plików workflow, wykonuje się wyłącznie przez HTTP.
+CLI odpowiada na `initialize`, `ping` i `tools/list` bez połączeń HTTP, tworzenia sesji i uruchamiania serwera. SDK waliduje argumenty lokalnie. Nazwy, opisy i schematy wszystkich narzędzi pochodzą z jednego modułu `src/tools.js`, współdzielonego z HTTP. Nie ma drugiej listy ani kopii opisów. Pierwsze poprawne `tools/call`, także `status`, sprawdza `GET /health`, w razie braku nasłuchu uruchamia niezależny proces HTTP i czeka na gotowość. Właściwa operacja, w tym obsługa lokalnych plików workflow, wykonuje się wyłącznie przez HTTP.
 
 Wiele CLI współdzieli jeden proces HTTP na wybranym porcie. Równoczesne próby startu rozstrzyga zajęcie portu, bez dodatkowego pliku blokady lub rejestru PID. HTTP działa dalej po zamknięciu CLI i agenta. Log procesu znajduje się w `%TEMP%\comfyui-mcp-runtime\http-<port>.log`; jest oddzielny od logów sesji proxy. CLI nie przekazuje tych logów na stdout, które służy wyłącznie protokołowi MCP.
 
@@ -84,7 +84,7 @@ Proxy dodaje do odpowiedzi GET 200 typu `text/html` znacznik `<script type="modu
 
 `responseInterceptor` z `http-proxy-middleware` rozpakowuje skompresowany HTML i przelicza długość odpowiedzi. Tylko wybrane odpowiedzi HTML są buforowane; pliki, filmy, API i WebSocket zachowują normalne strumieniowanie. HTML w kodowaniu innym niż UTF-8/ASCII jest pomijany. Usuwamy nieaktualne walidatory zmodyfikowanego HTML. HTML i skrypt otrzymują `Cache-Control: no-store`; nawigacje HTML nie wysyłają warunków do starego cache backendu.
 
-Źródła to `extension/bridge.js` oraz importowany przez niego `extension/validation.js`, serwowany pod `/_comfy_mcp/validation.js`. Node czyta je bezpośrednio z `extension/` przy każdym żądaniu. Po zmianie JS odśwież kartę, bez restartu Node. Po zmianie źródeł serwera w `src/` uruchom ponownie proces HTTP. TypeScript służy do zapisu typów; Node nie wykonuje kontroli typów ani transformacji składni wymagającej kompilatora.
+Źródła to `extension/bridge.js` oraz importowany przez niego `extension/validation.js`, serwowany pod `/_comfy_mcp/validation.js`. Node czyta je bezpośrednio z `extension/` przy każdym żądaniu. Po zmianie JS odśwież kartę, bez restartu Node. Po zmianie źródeł serwera w `src/` uruchom ponownie proces HTTP. Źródła serwera oraz testy mają format JavaScript (.js); opisy JSDoc nie wymagają transformacji ani osobnych narzędzi.
 
 CSP pozostaje bez zmian. Polityka dopuszczająca skrypty z tego samego originu pozwala na wczytanie skryptu; bardziej restrykcyjne CSP może go zablokować. Log rozróżnia `html.injected` (z informacją o obecności CSP), `inject.script_served`, `inject.skipped` oraz `inject.error`. Samo pobranie skryptu nie jest jeszcze dowodem wykonania; na tym etapie potwierdzamy je komunikatem w konsoli przeglądarki.
 
@@ -178,24 +178,24 @@ Download wymaga `session_id`, zdalnego `path` i bezwzględnego lokalnego `file`.
 
 ## Kod
 
-- `src/index.ts`: uruchomienie i zamknięcie procesu.
-- `src/mcp.ts`: wykonanie narzędzi oraz transport HTTP.
-- `src/tools.ts`: wspólne definicje i rejestracja narzędzi dla HTTP oraz stdio.
-- `src/stdio.ts`: lokalny transport stdio i przekazywanie wywołań do HTTP.
-- `src/daemon.ts`: start w tle na żądanie i połączenie z procesem HTTP.
-- `src/settings.ts`: wspólna identyfikacja serwera i port.
-- `src/sessions.ts`: sprawdzenie adresu i cykl życia sesji.
-- `src/proxy.ts`: reverse proxy, WebSocket i magazyn cookies.
-- `src/inject.ts`: dodawanie znacznika do HTML i serwowanie skryptu.
-- `src/browser.ts`: połączenia stron, lista zakładek i kierowanie poleceń.
-- `src/workflow.ts`: format grafu oraz lokalne pliki wejścia/wyjścia.
-- `src/log.ts`: zwięzły log diagnostyczny sesji.
-- `src/ports.ts`: zapamiętywanie pierwszego portu proxy dla backendu.
-- `src/backend.ts`: odczyt metadanych kolejki, historii z 12 godzin, listy inputów i zapisanych workflow.
-- `src/nodes.ts`: wyszukiwanie typów węzłów i natywne definicje przez object_info.
-- `src/cache-promise.ts`: bezterminowy cache wyników promes, klucze i grupy w pamięci sesji.
-- `src/retry-promise.ts`: niezależny wrapper ponawiania funkcji asynchronicznych.
-- `src/files.ts`: upload i strumieniowy download plików przez proxy sesji.
+- `src/index.js`: uruchomienie i zamknięcie procesu.
+- `src/mcp.js`: wykonanie narzędzi oraz transport HTTP.
+- `src/tools.js`: wspólne definicje i rejestracja narzędzi dla HTTP oraz stdio.
+- `src/stdio.js`: lokalny transport stdio i przekazywanie wywołań do HTTP.
+- `src/daemon.js`: start w tle na żądanie i połączenie z procesem HTTP.
+- `src/settings.js`: wspólna identyfikacja serwera i port.
+- `src/sessions.js`: sprawdzenie adresu i cykl życia sesji.
+- `src/proxy.js`: reverse proxy, WebSocket i magazyn cookies.
+- `src/inject.js`: dodawanie znacznika do HTML i serwowanie skryptu.
+- `src/browser.js`: połączenia stron, lista zakładek i kierowanie poleceń.
+- `src/workflow.js`: format grafu oraz lokalne pliki wejścia/wyjścia.
+- `src/log.js`: zwięzły log diagnostyczny sesji.
+- `src/ports.js`: zapamiętywanie pierwszego portu proxy dla backendu.
+- `src/backend.js`: odczyt metadanych kolejki, historii z 12 godzin, listy inputów i zapisanych workflow.
+- `src/nodes.js`: wyszukiwanie typów węzłów i natywne definicje przez object_info.
+- `src/cache-promise.js`: bezterminowy cache wyników promes, klucze i grupy w pamięci sesji.
+- `src/retry-promise.js`: niezależny wrapper ponawiania funkcji asynchronicznych.
+- `src/files.js`: upload i strumieniowy download plików przez proxy sesji.
 - `extension/bridge.js`: operacje edytora i komunikacja WebSocket.
 - `extension/validation.js`: walidacja kandydata przez natywne funkcje frontendu, przed podmianą.
 
@@ -205,6 +205,6 @@ Log zawiera cykl życia sesji, otwarcie przeglądarki, zmianę Authorization (be
 
 To diagnostyka ruchu widocznego dla proxy. Błędy JavaScript i stan injectingu w stronie wymagają późniejszego mostu z frontem; obecna wersja nie obserwuje ich bezpośrednio.
 
-Kontrole: `npm test`. Testy TypeScript również uruchamia natywnie Node.
+Kontrole: `npm test`. Testy JavaScript również uruchamia natywnie Node.
 
 `test/fixtures/backend-key.pem` i `backend-cert.pem` są publicznymi danymi testowymi, wyłącznie do lokalnego testu niezaufanego HTTPS/WSS i Basic Auth.

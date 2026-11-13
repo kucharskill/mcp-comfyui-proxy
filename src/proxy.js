@@ -1,39 +1,45 @@
-import { createServer, ServerResponse, type IncomingMessage } from 'node:http';
-import type { Socket } from 'node:net';
+import { createServer, ServerResponse } from 'node:http';
 import { createProxyServer } from 'httpxy';
 import { Cookie, CookieJar } from 'tough-cookie';
-import { describeUrl, type LogEvent } from './log.ts';
-import { attachInjection, scriptPath, validationPath, serveScript } from './inject.ts';
-import { BrowserBridge, bridgePath } from './browser.ts';
-import { SessionJobs } from './backend.ts';
-import { PromiseCache } from './cache-promise.ts';
+import { describeUrl } from './log.js';
+import { attachInjection, scriptPath, validationPath, serveScript } from './inject.js';
+import { BrowserBridge, bridgePath } from './browser.js';
+import { SessionJobs } from './backend.js';
+import { PromiseCache } from './cache-promise.js';
 
-export async function createSessionProxy(target: URL, initialCookies: string[] = [], log: LogEvent = () => {}, preferredPort?: number,
-  options: { sessionId?: string; activity?: () => void } = {}) {
+/**
+ * @param {URL} target
+ * @param {string[]} [initialCookies]
+ * @param {import('./log.js').LogEvent} [log]
+ * @param {number} [preferredPort]
+ * @param {{sessionId?: string, activity?: () => void}} [options]
+ */
+export async function createSessionProxy(target, initialCookies = [], log = () => {}, preferredPort,
+  options = {}) {
   const jar = new CookieJar();
   const promiseCache = new PromiseCache();
   const browser = new BrowserBridge(log, 30_000, target.origin + target.pathname, options.sessionId);
   const jobs = new SessionJobs();
-  const sockets = new Set<Socket>();
-  const upstreamSockets = new Set<Socket>();
+  const sockets = new Set();
+  const upstreamSockets = new Set();
   let requests = 0;
-  let lastActivity: string | null = null;
-  let lastError: string | null = null;
+  let lastActivity = null;
+  let lastError = null;
   let localUrl = '';
-  let authorization: string | undefined;
-  const contexts = new WeakMap<IncomingMessage, { id: number; started: number; important: boolean; setCookies: number }>();
-  const details = (req: IncomingMessage) => ({
+  let authorization;
+  const contexts = new WeakMap();
+  const details = (req) => ({
     request_id: contexts.get(req)?.id,
     method: req.method, ...describeUrl(req.url ?? '/'),
     authorization_present: Boolean(req.headers.authorization),
     cookie_present: Boolean(req.headers.cookie),
     csrf_header_present: Boolean(req.headers['x-csrf-token'] || req.headers['x-xsrf-token']),
   });
-  const capture = (cookies: string[], url: string) => {
+  const capture = (cookies, url) => {
     for (const cookie of cookies) jar.setCookieSync(cookie, url, { ignoreError: true });
   };
   capture(initialCookies, target.href);
-  const upstreamUrl = (req: IncomingMessage) => {
+  const upstreamUrl = (req) => {
     const incoming = new URL(req.url ?? '/', 'http://local');
     const url = new URL(target);
     url.pathname = target.pathname.replace(/\/$/, '') + incoming.pathname;
@@ -43,13 +49,13 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
   // Cookies remain in Node, independently of cookies shared by localhost ports.
   const requestHeaders = (url = target.href) => {
     if (new URL(url).origin !== target.origin) throw new Error('CROSS_ORIGIN_REQUEST');
-    const headers: Record<string, string> = {};
+    const headers = {};
     const cookie = jar.getCookieStringSync(url);
     if (cookie) headers.cookie = cookie;
     if (authorization) headers.authorization = authorization;
     return headers;
   };
-  const prepare = (req: IncomingMessage) => {
+  const prepare = (req) => {
     requests++;
     contexts.set(req, { id: requests, started: Date.now(), important: !['GET', 'HEAD'].includes(req.method ?? '') || Boolean(req.headers.accept?.includes('text/html')), setCookies: 0 });
     lastActivity = new Date().toISOString();
@@ -60,7 +66,7 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
     }
     delete req.headers.cookie;
     Object.assign(req.headers, requestHeaders(upstreamUrl(req)));
-    for (const name of ['origin', 'referer'] as const) {
+    for (const name of ['origin', 'referer']) {
       const value = req.headers[name];
       if (value && (value === localUrl || value.startsWith(localUrl + '/'))) {
         req.headers[name] = name === 'origin' ? target.origin : new URL(value.slice(localUrl.length).replace(/^\//, ''), target).href;
@@ -79,7 +85,7 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
       upstreamSockets.add(socket);
       socket.once('close', () => upstreamSockets.delete(socket));
     });
-    const captureResponse = (response: IncomingMessage) => {
+    const captureResponse = (response) => {
       log(response.statusCode === 101 ? 'ws.open' : 'ws.rejected', { ...details(req), status: response.statusCode });
       capture(response.headers['set-cookie'] ?? [], upstreamUrl(req));
       delete response.headers['set-cookie'];
@@ -112,7 +118,7 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
   attachInjection(proxy, log, id => { jobs.track(id); log('prompt.accepted', { prompt_id: id }); });
   proxy.on('error', (error, req, response) => {
     lastError = 'UPSTREAM_REQUEST_FAILED';
-    const code = (error as NodeJS.ErrnoException).code;
+    const code = (error).code;
     log('upstream.error', { ...(req ? details(req) : {}), code: code && /^[A-Z0-9_]+$/.test(code) ? code : 'UPSTREAM_REQUEST_FAILED' });
     if (response instanceof ServerResponse) {
       if (!response.headersSent) response.writeHead(502);
@@ -122,7 +128,7 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
   const server = createServer((req, res) => {
     if (!allowed(req)) { log('http.blocked', { ...details(req), status: 403 }); res.writeHead(403).end(); return; }
     prepare(req);
-    const context = contexts.get(req)!;
+    const context = contexts.get(req);
     if (context.important) log('http.start', details(req));
     res.once('finish', () => {
       if (context.important || res.statusCode >= 300 || context.setCookies) {
@@ -150,21 +156,21 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
   server.on('upgrade', (req, socket, head) => {
     if (!allowed(req)) { log('ws.blocked', details(req)); socket.destroy(); return; }
     if (new URL(req.url ?? '/', localUrl).pathname === bridgePath) {
-      browser.upgrade(req, socket as Socket, head, localUrl);
+      browser.upgrade(req, socket, head, localUrl);
       return;
     }
     prepare(req);
     log('ws.connect', details(req));
-    void proxy.ws(req, socket as Socket, {}, head).catch(() => { socket.destroy(); });
+    void proxy.ws(req, socket, {}, head).catch(() => { socket.destroy(); });
   });
-  const listen = (port: number) => new Promise<void>((resolve, reject) => {
+  const listen = (port) => new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(port, '127.0.0.1', () => { server.removeListener('error', reject); resolve(); });
   });
   try {
     try { await listen(preferredPort ?? 0); }
     catch (error) {
-      if (!preferredPort || !['EADDRINUSE', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      if (!preferredPort || !['EADDRINUSE', 'EACCES'].includes((error).code ?? '')) throw error;
       log('proxy.preferred_port_unavailable', { port: preferredPort });
       await listen(0);
     }
@@ -172,7 +178,7 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('PROXY_LISTEN_FAILED');
   localUrl = `http://127.0.0.1:${address.port}`;
-  function allowed(req: IncomingMessage) {
+  function allowed(req) {
     return req.headers.host === new URL(localUrl).host && (!req.headers.origin || req.headers.origin === localUrl);
   }
   return {
@@ -183,7 +189,7 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
       promiseCache.clear();
       browser.close();
       for (const socket of [...sockets, ...upstreamSockets]) socket.destroy();
-      if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      if (server.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
       jar.removeAllCookiesSync();
       authorization = undefined;
     },

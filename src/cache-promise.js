@@ -1,21 +1,28 @@
 import pMemoize, { pMemoizeClear } from 'p-memoize';
 
-type Reader = (action: () => Promise<unknown>) => Promise<unknown>;
+/** @typedef {(action: () => Promise<unknown>) => Promise<unknown>} Reader */
 
 // One owner per backend session. No TTL, timers or process-wide session registry.
 export class PromiseCache {
-  private groups = new Map<string, Map<string, Reader>>();
+  /** @private @type {Map<string, Map<string, Reader>>} */
+  groups = new Map();
 
-  cachePromise<T>({ group, key }: { group: string; key: string }, action: () => Promise<T>): Promise<T> {
+  /**
+   * @template T
+   * @param {{group: string, key: string}} address
+   * @param {() => Promise<T>} action
+   * @returns {Promise<T>}
+   */
+  cachePromise({ group, key }, action) {
     let entries = this.groups.get(group);
     if (!entries) { entries = new Map(); this.groups.set(group, entries); }
     let read = entries.get(key);
     if (!read) {
-      read = pMemoize(async (work: () => Promise<unknown>) => work(), { cacheKey: () => key });
+      read = pMemoize(async (work) => work(), { cacheKey: () => key });
       entries.set(key, read);
     }
     const current = read, currentEntries = entries;
-    return (read(action) as Promise<T>).catch(error => {
+    return (read(action)).catch(error => {
       if (currentEntries.get(key) === current) {
         currentEntries.delete(key);
         if (!currentEntries.size && this.groups.get(group) === currentEntries) this.groups.delete(group);
@@ -24,7 +31,8 @@ export class PromiseCache {
     });
   }
 
-  clear(group?: string, key?: string) {
+  /** @param {string} [group] @param {string} [key] */
+  clear(group, key) {
     for (const [name, entries] of this.groups) {
       if (group !== undefined && name !== group) continue;
       for (const [entryKey, read] of entries) {

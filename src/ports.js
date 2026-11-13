@@ -3,26 +3,31 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 export const portPreferencesFile = join(tmpdir(), 'comfyui-mcp', 'proxy-ports.json');
-const key = (url: URL) => `${url.hostname}:${url.port || (url.protocol === 'https:' ? 443 : 80)}`;
+/** @param {URL} url */
+const key = (url) => `${url.hostname}:${url.port || (url.protocol === 'https:' ? 443 : 80)}`;
 
 export class PortPreferences {
-  private ports?: Record<string, number>;
-  private file: string | null;
-  constructor(file: string | null = portPreferencesFile) { this.file = file; }
-  private async load() {
+  /** @private @type {Record<string, number> | undefined} */
+  ports;
+  file;
+  /** @param {string | null} [file] */
+  constructor(file = portPreferencesFile) { this.file = file; }
+  async load() {
     if (this.ports) return this.ports;
-    let ports: unknown;
+    let ports;
     try { ports = this.file ? JSON.parse(await readFile(this.file, 'utf8')) : {}; }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; ports = {}; }
+    catch (error) { if ((error).code !== 'ENOENT') throw error; ports = {}; }
     if (!ports || typeof ports !== 'object' || Array.isArray(ports)) throw new Error('INVALID_PORT_PREFERENCES');
-    this.ports = ports as Record<string, number>;
+    this.ports = ports;
     return this.ports;
   }
-  async get(url: URL) {
+  /** @param {URL} url */
+  async get(url) {
     const port = (await this.load())[key(url)];
     return Number.isInteger(port) && port > 0 && port <= 65535 ? port : undefined;
   }
-  async remember(url: URL, port: number) {
+  /** @param {URL} url @param {number} port */
+  async remember(url, port) {
     if (await this.get(url)) return;
     const ports = await this.load();
     ports[key(url)] = port;

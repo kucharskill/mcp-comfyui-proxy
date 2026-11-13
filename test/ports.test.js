@@ -1,22 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { createServer, type Server } from 'node:http';
+import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Sessions } from '../src/sessions.ts';
-import { PortPreferences } from '../src/ports.ts';
+import { Sessions } from '../src/sessions.js';
+import { PortPreferences } from '../src/ports.js';
 
-async function listen(server: Server, port = 0) {
+async function listen(server, port = 0) {
   server.listen(port, '127.0.0.1'); await once(server, 'listening');
   const address = server.address(); assert(address && typeof address !== 'string');
   return `http://127.0.0.1:${address.port}/`;
 }
-async function close(server: Server) {
-  server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+async function close(server) {
+  server.closeAllConnections(); await new Promise(resolve => server.close(() => resolve()));
 }
-type Status = { session_id: string; proxy_url: string };
 
 test('first proxy port persists across sessions and busy-port fallback never replaces preference', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'comfy-ports-test-'));
@@ -27,24 +26,24 @@ test('first proxy port persists across sessions and busy-port fallback never rep
   const b = new Sessions(async () => {}, 1000, file);
   t.after(async () => { await a.close(); await b.close(); await close(blocker); await close(upstream); await rm(file, { force: true }); await rmdir(dir); });
   const target = await listen(upstream);
-  const first = await a.connect(target) as Status;
+  const first = await a.connect(target);
   const preferred = Number(new URL(first.proxy_url).port);
   const originalFile = await readFile(file, 'utf8');
   const key = new URL(target).host;
   assert.equal(JSON.parse(originalFile)[key], preferred);
   await a.disconnect(first.session_id);
-  const again = await b.connect(target) as Status;
+  const again = await b.connect(target);
   assert.equal(again.proxy_url, first.proxy_url);
   await b.disconnect(again.session_id);
   await listen(blocker, preferred);
-  const fallback = await b.connect(target) as Status;
+  const fallback = await b.connect(target);
   assert.notEqual(fallback.proxy_url, first.proxy_url);
   assert.equal(await (await fetch(fallback.proxy_url)).text(), 'backend');
   assert.equal(await (await fetch(first.proxy_url)).text(), 'unrelated service');
   assert.equal(await readFile(file, 'utf8'), originalFile);
   await b.disconnect(fallback.session_id);
   await close(blocker);
-  const recovered = await b.connect(target) as Status;
+  const recovered = await b.connect(target);
   assert.equal(recovered.proxy_url, first.proxy_url);
   assert.equal(await readFile(file, 'utf8'), originalFile);
 });

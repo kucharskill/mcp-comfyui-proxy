@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PromiseCache } from '../src/cache-promise.ts';
-import { retryPromise } from '../src/retry-promise.ts';
-import { retryableBackendRead } from '../src/backend.ts';
+import { PromiseCache } from '../src/cache-promise.js';
+import { retryPromise } from '../src/retry-promise.js';
+import { retryableBackendRead } from '../src/backend.js';
 
 test('cachePromise caches generic values, shares concurrent work and clears a key, group or all groups', async () => {
   const cache = new PromiseCache();
   let calls = 0;
-  const get = (group: string, key: string) => cache.cachePromise({ group, key }, async () => ++calls);
+  const get = (group, key) => cache.cachePromise({ group, key }, async () => ++calls);
   const values = await Promise.all(Array.from({ length: 10 }, () => get('nodes', 'url-a')));
   assert.deepEqual(values, Array(10).fill(1));
   assert.equal(await get('nodes', 'url-a'), 1);
@@ -24,16 +24,16 @@ test('cachePromise caches generic values, shares concurrent work and clears a ke
 
 test('clear during an in-flight call prevents stale refill and late failure cannot evict a newer entry', async () => {
   const cache = new PromiseCache(), options = { group: 'nodes', key: 'url' };
-  let release!: (value: string) => void;
-  const old = cache.cachePromise(options, () => new Promise<string>(resolve => { release = resolve; }));
+  let release;
+  const old = cache.cachePromise(options, () => new Promise(resolve => { release = resolve; }));
   await Promise.resolve(); await Promise.resolve();
   cache.clear('nodes');
   assert.equal(await cache.cachePromise(options, async () => 'new'), 'new');
   release('old'); assert.equal(await old, 'old');
   assert.equal(await cache.cachePromise(options, async () => 'wrong'), 'new');
   cache.clear('nodes', 'url');
-  let fail!: (error: Error) => void;
-  const pending = cache.cachePromise(options, () => new Promise<string>((_resolve, reject) => { fail = reject; }));
+  let fail;
+  const pending = cache.cachePromise(options, () => new Promise((_resolve, reject) => { fail = reject; }));
   const rejected = assert.rejects(pending, /late/);
   await Promise.resolve(); await Promise.resolve(); cache.clear();
   assert.equal(await cache.cachePromise(options, async () => 'latest'), 'latest');

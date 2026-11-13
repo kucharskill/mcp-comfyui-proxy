@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
-import { createToolServer } from './tools.ts';
-import { configuredPort } from './settings.ts';
-import { HttpBackend } from './daemon.ts';
+import { createToolServer } from './tools.js';
+import { configuredPort } from './settings.js';
+import { HttpBackend } from './daemon.js';
 
 const backend = new HttpBackend(configuredPort());
 const mcp = createToolServer(async (name, args, signal) => {

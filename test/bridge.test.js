@@ -7,56 +7,56 @@ import { runInNewContext } from 'node:vm';
 // silently stop responding without ever emitting close, as seen in stale tabs.
 async function page() {
   let now = 0, sequence = 0, unsubscribed = 0;
-  const timers = new Map<number, { time: number; callback: () => void }>();
-  const listeners = new Map<string, Set<() => void>>();
-  const nodes: any[] = [];
+  const timers = new Map();
+  const listeners = new Map();
+  const nodes = [];
   class Socket {
     static OPEN = 1;
-    static instances: Socket[] = [];
+    static instances = [];
     readyState = 0;
-    sent: any[] = [];
-    events = new Map<string, ((event: any) => void)[]>();
-    url: string;
-    constructor(url: string) { this.url = url; Socket.instances.push(this); }
-    addEventListener(type: string, callback: (event: any) => void) {
+    sent = [];
+    events = new Map();
+    url;
+    constructor(url) { this.url = url; Socket.instances.push(this); }
+    addEventListener(type, callback) {
       this.events.set(type, [...this.events.get(type) ?? [], callback]);
     }
-    emit(type: string, event: any = {}) { this.events.get(type)?.forEach(fn => fn(event)); }
-    receive(message: unknown) { this.emit('message', { data: JSON.stringify(message) }); }
+    emit(type, event = {}) { this.events.get(type)?.forEach(fn => fn(event)); }
+    receive(message) { this.emit('message', { data: JSON.stringify(message) }); }
     welcome() { this.readyState = 1; this.receive({ type: 'welcome', backend_url: 'http://backend:8188/' }); }
     pong() { this.receive({ type: 'pong', id: this.sent.findLast(message => message.type === 'ping')?.id }); }
-    send(raw: string) { assert.equal(this.readyState, 1); this.sent.push(JSON.parse(raw)); }
+    send(raw) { assert.equal(this.readyState, 1); this.sent.push(JSON.parse(raw)); }
     close() { this.readyState = 2; }
   }
   const workflow = { filename: 'Unsaved', isTemporary: true };
-  const window: any = { comfyAPI: {
+  const window = { comfyAPI: {
     app: { app: { isGraphReady: true, rootGraph: { id: 'graph-uuid', serialize: () => ({ nodes: [], links: [] }) },
       loadGraphData: () => { throw new Error('Heartbeat must not load a graph'); },
       extensionManager: { workflow: { openWorkflows: [workflow], activeWorkflow: workflow,
         $subscribe: () => () => { unsubscribed++; }, $onAction: () => () => { unsubscribed++; } } } } },
     api: { api: { addEventListener() {}, removeEventListener() {} } },
-  }, addEventListener(type: string, callback: () => void) {
-    if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type)!.add(callback);
-  }, removeEventListener(type: string, callback: () => void) { listeners.get(type)?.delete(callback); } };
+  }, addEventListener(type, callback) {
+    if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(callback);
+  }, removeEventListener(type, callback) { listeners.get(type)?.delete(callback); } };
   window.top = window.self = window;
   const source = await readFile(new URL('../extension/bridge.js', import.meta.url), 'utf8');
   await runInNewContext(source.replace(/^import .*;\r?\n/, ''), {
     window, location: new URL('http://127.0.0.1:50000/'), WebSocket: Socket, URL,
     crypto: { randomUUID: () => `id-${++sequence}` }, createWorkflowValidator: () => () => {},
     console: { log() {}, warn() {} }, queueMicrotask,
-    setTimeout(callback: () => void, ms: number) { const id = ++sequence; timers.set(id, { time: now + ms, callback }); return id; },
-    clearTimeout(id: number) { timers.delete(id); },
-    document: { body: { append(node: any) { nodes.push(node); } }, createElement() {
+    setTimeout(callback, ms) { const id = ++sequence; timers.set(id, { time: now + ms, callback }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    document: { body: { append(node) { nodes.push(node); } }, createElement() {
       const status = { textContent: '' }, url = { textContent: '' };
       return { dataset: {}, remove() { nodes.length = 0; }, attachShadow() {
-        return this.shadowRoot = { innerHTML: '', querySelector: (selector: string) => selector === '.status' ? status : url };
-      }, shadowRoot: null as any };
+        return this.shadowRoot = { innerHTML: '', querySelector: (selector) => selector === '.status' ? status : url };
+      }, shadowRoot: null};
     } },
   });
   return { Socket, nodes, timers, status: () => window.__comfyMcpBridge.status(),
     dispose: () => window.__comfyMcpBridge.dispose(), unsubscribed: () => unsubscribed,
-    event: (type: string) => listeners.get(type)?.forEach(fn => fn()),
-    advance(ms: number) {
+    event: (type) => listeners.get(type)?.forEach(fn => fn()),
+    advance(ms) {
       const end = now + ms;
       while (true) {
         const next = [...timers].filter(([, timer]) => timer.time <= end).sort((a, b) => a[1].time - b[1].time)[0];

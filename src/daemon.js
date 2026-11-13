@@ -6,15 +6,17 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { serverInfo } from './settings.ts';
+import { serverInfo } from './settings.js';
 
-export const daemonLogPath = (port: number) => join(tmpdir(), 'comfyui-mcp-runtime', `http-${port}.log`);
+/** @param {number} port */
+export const daemonLogPath = (port) => join(tmpdir(), 'comfyui-mcp-runtime', `http-${port}.log`);
 
-async function health(port: number): Promise<number | undefined> {
-  let response: Response;
+/** @param {number} port @returns {Promise<number | undefined>} */
+async function health(port) {
+  let response;
   try { response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1000) }); }
   catch (error) {
-    if ((error as { cause?: { code?: string } }).cause?.code === 'ECONNREFUSED') return undefined;
+    if ((error).cause?.code === 'ECONNREFUSED') return undefined;
     throw new Error('HTTP_SERVER_UNRESPONSIVE');
   }
   const data = await response.json().catch(() => null);
@@ -24,13 +26,14 @@ async function health(port: number): Promise<number | undefined> {
   return data.pid;
 }
 
-async function ensureHttp(port: number) {
+/** @param {number} port */
+async function ensureHttp(port) {
   const running = await health(port);
   if (running !== undefined) return running;
   const logPath = daemonLogPath(port);
   await mkdir(dirname(logPath), { recursive: true });
   const log = await open(logPath, 'a');
-  const entry = fileURLToPath(new URL('./index.ts', import.meta.url));
+  const entry = fileURLToPath(new URL('./index.js', import.meta.url));
   try {
     const child = spawn(process.execPath, [entry], {
       cwd: dirname(entry), env: { ...process.env, COMFY_MCP_PORT: String(port) },
@@ -50,11 +53,14 @@ async function ensureHttp(port: number) {
 }
 
 export class HttpBackend {
-  private connection?: { pid: number; client: Promise<Client> };
-  private starting?: Promise<Client>;
-  private port: number;
-  constructor(port: number) { this.port = port; }
-  private async connect() {
+  /** @private @type {{pid: number, client: Promise<Client>} | undefined} */
+  connection;
+  /** @private @type {Promise<Client> | undefined} */
+  starting;
+  port;
+  /** @param {number} port */
+  constructor(port) { this.port = port; }
+  async connect() {
     const pid = await ensureHttp(this.port);
     if (this.connection?.pid === pid) return this.connection.client;
     await this.closeConnection();
@@ -70,7 +76,7 @@ export class HttpBackend {
     if (!this.starting) this.starting = this.connect().finally(() => { this.starting = undefined; });
     return this.starting;
   }
-  private async closeConnection() {
+  async closeConnection() {
     const connection = this.connection;
     this.connection = undefined;
     if (connection) await connection.client.then(client => client.close(), () => {});

@@ -1,20 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer, type Server } from 'node:http';
+import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { Sessions } from '../src/sessions.ts';
-import { startMcp } from '../src/mcp.ts';
-import { backendHistory, SessionJobs } from '../src/backend.ts';
+import { Sessions } from '../src/sessions.js';
+import { startMcp } from '../src/mcp.js';
+import { backendHistory, SessionJobs } from '../src/backend.js';
 import { gzipSync } from 'node:zlib';
 
-async function listen(server: Server) {
+async function listen(server) {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const address = server.address(); assert(address && typeof address !== 'string');
   return `http://127.0.0.1:${address.port}/`;
 }
-async function close(server: Server) {
-  server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+async function close(server) {
+  server.closeAllConnections(); await new Promise(resolve => server.close(() => resolve()));
 }
 
 test('backend_history reads external jobs without a frontend and reuses proxy cookies and Basic Auth', async t => {
@@ -60,27 +60,27 @@ test('backend_history reads external jobs without a frontend and reuses proxy co
   const sessions = new Sessions(async () => {}, 1000, null);
   const app = await startMcp(0, sessions), client = new Client({ name: 'backend-test', version: '1' });
   t.after(async () => { await client.close(); await app.close(); await close(upstream); });
-  const session = await sessions.connect(await listen(upstream)) as { session_id: string; proxy_url: string };
+  const session = await sessions.connect(await listen(upstream));
   await fetch(session.proxy_url + 'login', { headers: { authorization } });
   await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
   const reply = await client.callTool({ name: 'backend_history', arguments: { session_id: session.session_id } });
   assert(!reply.isError);
   assert((await client.callTool({ name: 'backend_status', arguments: { id: 'w1' } })).isError);
-  const data = JSON.parse((reply.content as { text: string }[])[0].text).backends[0];
+  const data = JSON.parse((reply.content)[0].text).backends[0];
   assert.equal(data.ok, true); assert.equal(requests, 4);
-  assert.deepEqual(data.active.map((job: { prompt_id: string }) => job.prompt_id), ['external-running', 'external-queued']);
+  assert.deepEqual(data.active.map((job) => job.prompt_id), ['external-running', 'external-queued']);
   assert.equal(data.active[0].workflow_uuid, uuid);
   assert.equal(data.active[0].elapsed_seconds, null);
   assert.equal(data.active[1].workflow_uuid, null);
-  assert.deepEqual(data.recent.map((job: { prompt_id: string }) => job.prompt_id), ['done', 'failed', 'long-render-finished-today']);
+  assert.deepEqual(data.recent.map((job) => job.prompt_id), ['done', 'failed', 'long-render-finished-today']);
   assert.equal(data.recent[0].elapsed_seconds, 15);
   const files = data.recent[0].outputs;
   assert.equal(files.length, 2);
-  assert.deepEqual(files.map((file: { filename: string }) => file.filename), ['image ą.png', 'render #1.mp4']);
+  assert.deepEqual(files.map((file) => file.filename), ['image ą.png', 'render #1.mp4']);
   assert.equal(files[0].path, 'folder & one/image ą.png');
   assert.equal(files[0].type, 'output');
   assert.equal(files[1].path, 'movies/render #1.mp4');
-  assert(files.every((file: object) => !('url' in file)));
+  assert(files.every((file) => !('url' in file)));
   assert.equal(data.recent[1].error.exception_message, 'model missing');
   assert.equal(data.recent[1].outputs_error, 'BACKEND_HTTP_404');
   assert.equal(data.undated_history_count, 1);
@@ -108,12 +108,12 @@ test('backend_inputs_list preserves root names and order, uses proxy auth and re
   const sessions = new Sessions(async () => {}, 1000, null);
   const app = await startMcp(0, sessions), client = new Client({ name: 'inputs-test', version: '1' });
   t.after(async () => { await client.close(); await app.close(); await close(upstream); });
-  const session = await sessions.connect(await listen(upstream)) as { session_id: string; proxy_url: string };
+  const session = await sessions.connect(await listen(upstream));
   await fetch(session.proxy_url + 'login', { headers: { authorization } });
   await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
   const reply = await client.callTool({ name: 'backend_inputs_list', arguments: { session_id: session.session_id } });
   assert(!reply.isError);
-  assert.deepEqual(JSON.parse((reply.content as { text: string }[])[0].text), {
+  assert.deepEqual(JSON.parse((reply.content)[0].text), {
     session_id: session.session_id, proxy_url: session.proxy_url, root_only: true, files,
   });
   assert.equal(requests, 1);
@@ -125,10 +125,10 @@ test('backend_inputs_list preserves root names and order, uses proxy auth and re
     const nested = await sessions.backendInputsList(session.session_id);
     assert.equal(nested.root_only, false); assert.deepEqual(nested.files, [filename]);
   }
-  for (const [nextMode, message] of [['missing', /BACKEND_HTTP_404/], ['login', /BACKEND_INVALID_INPUTS_RESPONSE/], ['invalid', /BACKEND_INVALID_INPUTS_RESPONSE/]] as const) {
+  for (const [nextMode, message] of [['missing', /BACKEND_HTTP_404/], ['login', /BACKEND_INVALID_INPUTS_RESPONSE/], ['invalid', /BACKEND_INVALID_INPUTS_RESPONSE/]]) {
     mode = nextMode;
     const error = await client.callTool({ name: 'backend_inputs_list', arguments: { session_id: session.session_id } });
-    assert(error.isError); assert.match((error.content as { text: string }[])[0].text, message);
+    assert(error.isError); assert.match((error.content)[0].text, message);
   }
   assert.equal(requests, 7);
   await assert.rejects(sessions.backendInputsList('unknown'), /SESSION_NOT_FOUND/);
@@ -148,7 +148,7 @@ test('backend_workflow_list reads recursive metadata once through session auth w
     if (req.url === '/') { res.end('backend'); return; }
     if (req.url === '/login') { res.setHeader('set-cookie', 'sid=workflow-cookie; HttpOnly; Path=/'); res.end('ok'); return; }
     requests++;
-    const url = new URL(req.url!, 'http://local');
+    const url = new URL(req.url, 'http://local');
     assert.equal(url.pathname, '/userdata');
     assert.deepEqual(Object.fromEntries(url.searchParams), { dir: 'workflows', recurse: 'true', full_info: 'true' });
     if (req.headers.authorization !== authorization || !req.headers.cookie?.includes('sid=workflow-cookie')) { res.writeHead(401).end(); return; }
@@ -160,18 +160,18 @@ test('backend_workflow_list reads recursive metadata once through session auth w
   const sessions = new Sessions(async () => {}, 1000, null), app = await startMcp(0, sessions);
   const client = new Client({ name: 'workflow-list-test', version: '1' });
   t.after(async () => { await client.close(); await app.close(); await close(upstream); });
-  const session = await sessions.connect(await listen(upstream)) as { session_id: string; proxy_url: string };
+  const session = await sessions.connect(await listen(upstream));
   await fetch(session.proxy_url + 'login', { headers: { authorization } });
   await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
   const reply = await client.callTool({ name: 'backend_workflow_list', arguments: { session_id: session.session_id } });
   assert(!reply.isError);
-  assert.deepEqual(JSON.parse((reply.content as { text: string }[])[0].text), {
+  assert.deepEqual(JSON.parse((reply.content)[0].text), {
     session_id: session.session_id, workflows: files.slice(0, 2).map(file => ({ ...file, path: 'workflows/' + file.path })),
   });
   assert.equal(requests, 1);
   assert.match(JSON.stringify(await sessions.status(session.session_id)), /"browser_connections":0/);
   mode = 'empty'; assert.deepEqual((await sessions.backendWorkflowList(session.session_id)).workflows, []);
-  for (const [nextMode, error] of [['missing', /BACKEND_HTTP_404/], ['login', /BACKEND_INVALID_WORKFLOW_LIST/], ['invalid', /BACKEND_INVALID_WORKFLOW_LIST/]] as const) {
+  for (const [nextMode, error] of [['missing', /BACKEND_HTTP_404/], ['login', /BACKEND_INVALID_WORKFLOW_LIST/], ['invalid', /BACKEND_INVALID_WORKFLOW_LIST/]]) {
     mode = nextMode; await assert.rejects(sessions.backendWorkflowList(session.session_id), error);
   }
   await assert.rejects(sessions.backendWorkflowList('unknown'), /SESSION_NOT_FOUND/);
@@ -196,7 +196,7 @@ test('12h completion cutoff includes its exact boundary and backend failures rem
   const url = await listen(upstream), sessions = new Sessions(async () => {}, 1000, null);
   t.after(async () => { await sessions.close(); await close(upstream); });
   assert.deepEqual((await backendHistory(url, now)).recent.map(job => job.prompt_id), ['boundary']);
-  const session = await sessions.connect(url) as { session_id: string };
+  const session = await sessions.connect(url);
   mode = 'missing';
   const missing = await sessions.backendHistory();
   assert.equal(missing.backends[0].ok, false); assert.match(JSON.stringify(missing), /BACKEND_HTTP_404/);
@@ -206,7 +206,7 @@ test('12h completion cutoff includes its exact boundary and backend failures rem
 });
 
 test('proxy captures successful UI and MCP prompt responses, isolates sessions and caches finished job details', async t => {
-  const now = Date.now(), detailRequests: string[] = [];
+  const now = Date.now(), detailRequests = [];
   let completed = false;
   const uuid = 'a6e21aad-53d6-44a5-a41e-dc07ab266f0f';
   const upstream = createServer(async (req, res) => {
@@ -219,7 +219,7 @@ test('proxy captures successful UI and MCP prompt responses, isolates sessions a
       res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip', 'Set-Cookie': 'sid=accepted; HttpOnly; Path=/' });
       res.end(gzipSync(result)); return;
     }
-    const id = req.url?.split('/').at(-1)!;
+    const id = req.url?.split('/').at(-1);
     detailRequests.push(id);
     assert.equal(req.headers.cookie, 'sid=accepted');
     assert.equal(req.headers.authorization, 'Basic session-auth');
@@ -233,8 +233,8 @@ test('proxy captures successful UI and MCP prompt responses, isolates sessions a
   const sessions = new Sessions(async () => {}, 1000, null);
   t.after(async () => { await sessions.close(); await close(upstream); });
   const backendUrl = await listen(upstream);
-  const a = await sessions.connect(backendUrl) as { session_id: string; proxy_url: string };
-  const b = await sessions.connect(new URL('/other/', backendUrl).href) as { session_id: string };
+  const a = await sessions.connect(backendUrl);
+  const b = await sessions.connect(new URL('/other/', backendUrl).href);
   for (const [path, body] of [['prompt', 'ui-run'], ['api/prompt', 'mcp-run'], ['prompt', 'ui-run'], ['prompt', 'reject'], ['prompt', 'malformed'], ['prompt', 'gone']]) {
     const response = await fetch(a.proxy_url + path, { method: 'POST', headers: { authorization: 'Basic session-auth' }, body });
     assert.equal(response.headers.get('set-cookie'), null);
@@ -260,9 +260,9 @@ test('proxy captures successful UI and MCP prompt responses, isolates sessions a
 });
 
 test('session cache expires at 12h from completion, keeps old active jobs and reports undated jobs', async t => {
-  const now = Date.now(), calls: string[] = [];
+  const now = Date.now(), calls = [];
   const upstream = createServer((req, res) => {
-    const id = req.url!.split('/').at(-1)!; calls.push(id);
+    const id = req.url.split('/').at(-1); calls.push(id);
     if (id === 'missing') { res.writeHead(404).end(); return; }
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ id, status: id === 'active' ? 'in_progress' : 'completed',

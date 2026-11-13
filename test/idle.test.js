@@ -5,11 +5,11 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { WebSocket } from 'ws';
-import { Sessions } from '../src/sessions.ts';
-import { startMcp } from '../src/mcp.ts';
-import { bridgePath } from '../src/browser.ts';
+import { Sessions } from '../src/sessions.js';
+import { startMcp } from '../src/mcp.js';
+import { bridgePath } from '../src/browser.js';
 
-async function connectBrowser(url: string) {
+async function connectBrowser(url) {
   const ws = new WebSocket(url.replace('http:', 'ws:').replace(/\/$/, '') + bridgePath, { origin: url.slice(0, -1) });
   const welcome = once(ws, 'message'); await once(ws, 'open'); await welcome;
   ws.send(JSON.stringify({ type: 'tabs', tabs: [{ workflow_tab_id: 'same-tab', name: 'Test', active: true, modified: false, temporary: true }] }));
@@ -18,13 +18,13 @@ async function connectBrowser(url: string) {
 }
 async function upstream() {
   const server = createServer((_req, res) => res.end('ok'));
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address(); assert(address && typeof address !== 'string');
   return { url: `http://127.0.0.1:${address.port}/`, close: async () => {
-    server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+    server.closeAllConnections(); await new Promise(resolve => server.close(() => resolve()));
   } };
 }
-async function waitClosed(app: Awaited<ReturnType<typeof startMcp>>, ms: number) {
+async function waitClosed(app, ms) {
   const controller = new AbortController();
   try {
     await Promise.race([app.closed, delay(ms, undefined, { signal: controller.signal }).then(() => { throw new Error('Server did not shut down'); })]);
@@ -34,7 +34,7 @@ async function waitClosed(app: Awaited<ReturnType<typeof startMcp>>, ms: number)
 test('idle shutdown ignores discovery, health, bridge focus/tabs/pings and background GET polling', async t => {
   const backend = await upstream(), sessions = new Sessions(async () => {}, 1000, null);
   const app = await startMcp(0, sessions, 700), client = new Client({ name: 'idle-test', version: '1' });
-  const session = await sessions.connect(backend.url) as { session_id: string; proxy_url: string };
+  const session = await sessions.connect(backend.url);
   const ws = await connectBrowser(session.proxy_url);
   t.after(async () => { ws.terminate(); await client.close(); await app.close(); await backend.close(); });
   await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
@@ -60,7 +60,7 @@ test('actual tools and browser mutations reset idle countdown without an in-flig
   const app = await startMcp(0, sessions, 1000), client = new Client({ name: 'activity-test', version: '1' });
   t.after(async () => { await client.close(); await app.close(); await backend.close(); });
   await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
-  const session = await sessions.connect(backend.url) as { proxy_url: string };
+  const session = await sessions.connect(backend.url);
   await delay(550);
   await client.callTool({ name: 'status', arguments: {} });
   await delay(550);
@@ -73,14 +73,14 @@ test('actual tools and browser mutations reset idle countdown without an in-flig
 
 test('a fresh server session cannot route an old ID to a new workflow with the same internal tab ID', async t => {
   const backend = await upstream();
-  const sockets: WebSocket[] = [], apps: Awaited<ReturnType<typeof startMcp>>[] = [];
+  const sockets = [], apps = [];
   t.after(async () => { sockets.forEach(ws => ws.terminate()); await Promise.all(apps.map(app => app.close())); await backend.close(); });
   async function setup() {
     const sessions = new Sessions(async () => {}, 1000, null), app = await startMcp(0, sessions);
     apps.push(app);
-    const session = await sessions.connect(backend.url) as { session_id: string; proxy_url: string };
+    const session = await sessions.connect(backend.url);
     const ws = await connectBrowser(session.proxy_url); sockets.push(ws);
-    const status = await sessions.status(session.session_id) as { workflows_opened: { id: string }[] };
+    const status = await sessions.status(session.session_id);
     return { sessions, session, ws, app, id: status.workflows_opened[0].id };
   }
   const old = await setup(); await old.app.close();

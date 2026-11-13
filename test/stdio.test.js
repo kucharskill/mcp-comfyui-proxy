@@ -1,37 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer, type Server } from 'node:http';
+import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
-async function listen(server: Server) {
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+async function listen(server) {
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address && typeof address !== 'string');
   return address.port;
 }
 async function unusedPort() {
   const server = createServer(), port = await listen(server);
-  await new Promise<void>(resolve => server.close(() => resolve()));
+  await new Promise(resolve => server.close(() => resolve()));
   return port;
 }
-async function stdio(port: number) {
+async function stdio(port) {
   const client = new Client({ name: 'stdio-test', version: '1' });
   const transport = new StdioClientTransport({ command: process.execPath,
-    args: [fileURLToPath(new URL('../src/stdio.ts', import.meta.url))],
-    env: { ...process.env as Record<string, string>, COMFY_MCP_PORT: String(port) }, stderr: 'pipe' });
+    args: [fileURLToPath(new URL('../src/stdio.js', import.meta.url))],
+    env: { ...process.env, COMFY_MCP_PORT: String(port) }, stderr: 'pipe' });
   let stderr = '';
   transport.stderr?.on('data', chunk => { stderr += chunk.toString(); });
   await client.connect(transport);
   return { client, stderr: () => stderr };
 }
-const health = async (port: number) => (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1500) })).json() as Promise<{ pid: number }>;
-async function absent(port: number) {
+const health = async (port) => (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1500) })).json();
+async function absent(port) {
   await assert.rejects(fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1500) }));
 }
-async function stopDaemon(port: number) {
+async function stopDaemon(port) {
   const data = await health(port).catch(() => null);
   if (!data) return;
   process.kill(data.pid, 'SIGTERM');
@@ -41,7 +41,7 @@ async function stopDaemon(port: number) {
   }
   throw new Error('Test daemon did not stop');
 }
-const data = (result: Awaited<ReturnType<Client['callTool']>>) => {
+const data = (result) => {
   const content = result.content[0]; assert.equal(content.type, 'text');
   return JSON.parse(content.text);
 };
@@ -68,7 +68,7 @@ test('stdio discovery stays offline; concurrent first calls share one detached H
   finally { await direct.close(); }
   const failure = await b.client.callTool({ name: 'disconnect', arguments: { session_id: 'not-existing' } });
   assert.equal(failure.isError, true);
-  assert.match((failure.content[0] as { text: string }).text, /SESSION_NOT_FOUND/);
+  assert.match((failure.content[0]).text, /SESSION_NOT_FOUND/);
   assert.equal((await health(port)).pid, first.pid);
 
   await stopDaemon(port);
@@ -93,12 +93,12 @@ test('stdio refuses an incompatible or unresponsive listener without starting or
     const port = await listen(server), connection = await stdio(port);
     t.after(async () => {
       await connection.client.close(); server.closeAllConnections();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await new Promise(resolve => server.close(() => resolve()));
     });
     await connection.client.listTools(); await connection.client.ping(); assert.equal(requests, 0);
     const reply = await connection.client.callTool({ name: 'status', arguments: {} });
     assert.equal(reply.isError, true);
-    assert.match((reply.content[0] as { text: string }).text, mode === 'foreign' ? /HTTP_SERVER_INCOMPATIBLE/ : /HTTP_SERVER_UNRESPONSIVE/);
+    assert.match((reply.content[0]).text, mode === 'foreign' ? /HTTP_SERVER_INCOMPATIBLE/ : /HTTP_SERVER_UNRESPONSIVE/);
     assert.equal(requests, 1); assert(server.listening);
   });
 });

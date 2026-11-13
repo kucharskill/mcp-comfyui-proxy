@@ -1,7 +1,6 @@
 import * as z from 'zod/v4';
-import { readJson, retryableBackendRead } from './backend.ts';
-import type { PromiseCache } from './cache-promise.ts';
-import { retryPromise } from './retry-promise.ts';
+import { readJson, retryableBackendRead } from './backend.js';
+import { retryPromise } from './retry-promise.js';
 
 const nodeSchema = z.object({
   input: z.record(z.string(), z.unknown()), output: z.array(z.unknown()),
@@ -19,12 +18,14 @@ export const nodeInfoArgs = z.strictObject({
   limit: z.number().int().min(1).max(100).default(30).describe('Maximum search results, default 30. Exact node definitions are returned in full.'),
 }).refine(args => !args.node_type || args.query === undefined && args.offset === 0 && args.limit === 30,
   'node_type cannot be combined with query or search pagination');
-export type NodeInfoArgs = z.output<typeof nodeInfoArgs>;
 
-export async function backendNodeInfo(proxyUrl: string, args: NodeInfoArgs, cache: PromiseCache) {
+/** @typedef {z.output<typeof nodeInfoArgs>} NodeInfoArgs */
+
+/** @param {string} proxyUrl @param {NodeInfoArgs} args @param {import('./cache-promise.js').PromiseCache} cache */
+export async function backendNodeInfo(proxyUrl, args, cache) {
   const path = args.node_type ? `object_info/${encodeURIComponent(args.node_type)}` : 'object_info';
   const url = new URL(path, proxyUrl);
-  let catalog: z.infer<typeof catalogSchema>;
+  let catalog;
   try {
     catalog = await cache.cachePromise({ group: 'nodes', key: url.href }, async () => {
       const raw = await retryPromise({ retries: 2, minTimeout: 250, maxTimeout: 1000,
