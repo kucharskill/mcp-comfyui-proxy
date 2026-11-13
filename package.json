@@ -1,9 +1,13 @@
 {
   "name": "comfyui-mcp-local",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
-  "files": ["src/", "extension/"],
+  "files": [
+    "src/",
+    "extension/"
+  ],
   "bin": {
     "comfyui-mcp": "src/cli.js"
   },
