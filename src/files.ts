@@ -5,7 +5,7 @@ import { copyFile, stat, unlink } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import * as z from 'zod/v4';
-import { readJson } from './backend.js';
+import { readJson } from './backend.ts';
 
 export type BackendFileType = 'input' | 'output' | 'temp';
 

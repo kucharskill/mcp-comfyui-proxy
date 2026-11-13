@@ -1,5 +1,5 @@
 import * as z from 'zod/v4';
-import { workflowPath } from './workflow.js';
+import { workflowPath } from './workflow.ts';
 
 const jobSchema = z.object({
   id: z.string(), status: z.string(), workflow_id: z.string().nullish(), priority: z.number().nullish(),

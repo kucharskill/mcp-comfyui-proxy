@@ -5,9 +5,9 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { WebSocket } from 'ws';
-import { Sessions } from '../src/sessions.js';
-import { startMcp } from '../src/mcp.js';
-import { bridgePath } from '../src/browser.js';
+import { Sessions } from '../src/sessions.ts';
+import { startMcp } from '../src/mcp.ts';
+import { bridgePath } from '../src/browser.ts';
 
 async function connectBrowser(url: string) {
   const ws = new WebSocket(url.replace('http:', 'ws:').replace(/\/$/, '') + bridgePath, { origin: url.slice(0, -1) });

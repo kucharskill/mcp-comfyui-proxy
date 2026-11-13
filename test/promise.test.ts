@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PromiseCache } from '../src/cache-promise.js';
-import { retryPromise } from '../src/retry-promise.js';
-import { retryableBackendRead } from '../src/backend.js';
+import { PromiseCache } from '../src/cache-promise.ts';
+import { retryPromise } from '../src/retry-promise.ts';
+import { retryableBackendRead } from '../src/backend.ts';
 
 test('cachePromise caches generic values, shares concurrent work and clears a key, group or all groups', async () => {
   const cache = new PromiseCache();

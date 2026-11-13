@@ -8,9 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { startMcp } from '../src/mcp.js';
-import { Sessions } from '../src/sessions.js';
-import { BrowserBridge, bridgePath } from '../src/browser.js';
+import { startMcp } from '../src/mcp.ts';
+import { Sessions } from '../src/sessions.ts';
+import { BrowserBridge, bridgePath } from '../src/browser.ts';
 
 async function listen(server: Server) {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');

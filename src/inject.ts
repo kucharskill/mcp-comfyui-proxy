@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { createProxyServer } from 'httpxy';
 import { responseInterceptor } from 'http-proxy-middleware';
-import { describeUrl, type LogEvent } from './log.js';
+import { describeUrl, type LogEvent } from './log.ts';
 
 export const scriptPath = '/_comfy_mcp/bridge.js';
 export const validationPath = '/_comfy_mcp/validation.js';

@@ -2,11 +2,11 @@ import { createServer, ServerResponse, type IncomingMessage } from 'node:http';
 import type { Socket } from 'node:net';
 import { createProxyServer } from 'httpxy';
 import { Cookie, CookieJar } from 'tough-cookie';
-import { describeUrl, type LogEvent } from './log.js';
-import { attachInjection, scriptPath, validationPath, serveScript } from './inject.js';
-import { BrowserBridge, bridgePath } from './browser.js';
-import { SessionJobs } from './backend.js';
-import { PromiseCache } from './cache-promise.js';
+import { describeUrl, type LogEvent } from './log.ts';
+import { attachInjection, scriptPath, validationPath, serveScript } from './inject.ts';
+import { BrowserBridge, bridgePath } from './browser.ts';
+import { SessionJobs } from './backend.ts';
+import { PromiseCache } from './cache-promise.ts';
 
 export async function createSessionProxy(target: URL, initialCookies: string[] = [], log: LogEvent = () => {}, preferredPort?: number,
   options: { sessionId?: string; activity?: () => void } = {}) {

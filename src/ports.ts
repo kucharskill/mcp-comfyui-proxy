@@ -7,7 +7,8 @@ const key = (url: URL) => `${url.hostname}:${url.port || (url.protocol === 'http
 
 export class PortPreferences {
   private ports?: Record<string, number>;
-  constructor(private file: string | null = portPreferencesFile) {}
+  private file: string | null;
+  constructor(file: string | null = portPreferencesFile) { this.file = file; }
   private async load() {
     if (this.ports) return this.ports;
     let ports: unknown;

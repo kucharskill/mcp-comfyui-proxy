@@ -1,5 +1,5 @@
-import { startMcp } from './mcp.js';
-import { configuredPort } from './settings.js';
+import { startMcp } from './mcp.ts';
+import { configuredPort } from './settings.ts';
 
 const app = await startMcp(configuredPort());
 console.log(`ComfyUI MCP: ${app.url}`);

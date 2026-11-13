@@ -20,7 +20,7 @@ async function unusedPort() {
 async function stdio(port: number) {
   const client = new Client({ name: 'stdio-test', version: '1' });
   const transport = new StdioClientTransport({ command: process.execPath,
-    args: [fileURLToPath(new URL('../dist/src/stdio.js', import.meta.url))],
+    args: [fileURLToPath(new URL('../src/stdio.ts', import.meta.url))],
     env: { ...process.env as Record<string, string>, COMFY_MCP_PORT: String(port) }, stderr: 'pipe' });
   let stderr = '';
   transport.stderr?.on('data', chunk => { stderr += chunk.toString(); });

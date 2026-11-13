@@ -1,9 +1,9 @@
 import { createServer } from 'node:http';
 import { NodeStreamableHTTPServerTransport, localhostHostValidation, localhostOriginValidation } from '@modelcontextprotocol/node';
-import { Sessions } from './sessions.js';
-import { workflowResultSchema, runResultSchema, summary, readWorkflow, writeWorkflow } from './workflow.js';
-import { createToolServer, type ToolHandlers } from './tools.js';
-import { serverInfo } from './settings.js';
+import { Sessions } from './sessions.ts';
+import { workflowResultSchema, runResultSchema, summary, readWorkflow, writeWorkflow } from './workflow.ts';
+import { createToolServer, type ToolHandlers } from './tools.ts';
+import { serverInfo } from './settings.ts';
 
 export function createMcp(sessions: Sessions, activity: () => void = () => {}) {
   const result = async (action: () => unknown) => {

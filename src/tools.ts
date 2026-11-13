@@ -1,8 +1,8 @@
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import path from 'node:path';
-import { serverInfo } from './settings.js';
-import { nodeInfoArgs } from './nodes.js';
+import { serverInfo } from './settings.ts';
+import { nodeInfoArgs } from './nodes.ts';
 
 const sessionId = z.string().min(1).describe('Backend connection ID returned by connect. Selects the backend and its stored authentication (cookies/Authorization). Not a workflow ID.');
 const file = z.string().refine(value => path.isAbsolute(value), 'Use an absolute local file path');

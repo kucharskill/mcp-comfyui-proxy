@@ -16,7 +16,8 @@ async function page() {
     readyState = 0;
     sent: any[] = [];
     events = new Map<string, ((event: any) => void)[]>();
-    constructor(public url: string) { Socket.instances.push(this); }
+    url: string;
+    constructor(url: string) { this.url = url; Socket.instances.push(this); }
     addEventListener(type: string, callback: (event: any) => void) {
       this.events.set(type, [...this.events.get(type) ?? [], callback]);
     }

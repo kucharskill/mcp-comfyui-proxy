@@ -3,18 +3,17 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "bin": { "comfyui-mcp": "dist/src/stdio.js" },
+  "bin": {
+    "comfyui-mcp": "src/stdio.ts"
+  },
   "description": "Local HTTP MCP with isolated ComfyUI reverse-proxy sessions",
   "engines": {
-    "node": ">=22"
+    "node": ">=24.12.0"
   },
   "scripts": {
-    "build": "tsc",
-    "start": "node dist/src/index.js",
-    "start:stdio": "node dist/src/stdio.js",
-    "pretest": "npm run build",
-    "check": "tsc --noEmit",
-    "test": "tsx --test test/*.test.ts"
+    "start": "node src/index.ts",
+    "start:stdio": "node src/stdio.ts",
+    "test": "node --test test/*.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.4.0",
@@ -28,11 +27,5 @@
     "tough-cookie": "^6.1.0",
     "ws": "^8.22.2",
     "zod": "^4.0.0"
-  },
-  "devDependencies": {
-    "@types/node": "^26.6.6",
-    "@types/ws": "^8.18.2",
-    "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
   }
 }

@@ -5,8 +5,8 @@ import { createServer, type Server } from 'node:http';
 import { mkdtemp, readFile, rm, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Sessions } from '../src/sessions.js';
-import { PortPreferences } from '../src/ports.js';
+import { Sessions } from '../src/sessions.ts';
+import { PortPreferences } from '../src/ports.ts';
 
 async function listen(server: Server, port = 0) {
   server.listen(port, '127.0.0.1'); await once(server, 'listening');

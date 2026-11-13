@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { Sessions } from '../src/sessions.js';
-import { startMcp } from '../src/mcp.js';
+import { Sessions } from '../src/sessions.ts';
+import { startMcp } from '../src/mcp.ts';
 
 async function listen(server: Server) {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');

@@ -2,14 +2,14 @@ import { randomBytes } from 'node:crypto';
 import { get as httpGet } from 'node:http';
 import { get as httpsGet } from 'node:https';
 import open from 'open';
-import { createSessionProxy } from './proxy.js';
-import { createSessionLog, describeUrl } from './log.js';
-import { PortPreferences, portPreferencesFile } from './ports.js';
-import { backendHistory, backendInputsList, backendWorkflowList } from './backend.js';
-import { backendUpload, backendDownload, type BackendFileType } from './files.js';
-import type { WorkflowMethod } from './browser.js';
-import { workflowPath } from './workflow.js';
-import { backendNodeInfo, type NodeInfoArgs } from './nodes.js';
+import { createSessionProxy } from './proxy.ts';
+import { createSessionLog, describeUrl } from './log.ts';
+import { PortPreferences, portPreferencesFile } from './ports.ts';
+import { backendHistory, backendInputsList, backendWorkflowList } from './backend.ts';
+import { backendUpload, backendDownload, type BackendFileType } from './files.ts';
+import type { WorkflowMethod } from './browser.ts';
+import { workflowPath } from './workflow.ts';
+import { backendNodeInfo, type NodeInfoArgs } from './nodes.ts';
 
 export function normalizeUrl(input: string) {
   const url = new URL(input);
@@ -24,7 +24,10 @@ export class Sessions {
   private queue: Promise<unknown> = Promise.resolve();
   private ports: PortPreferences;
   onActivity: () => void = () => {};
-  constructor(private opener: (url: string) => Promise<unknown> = open, private timeout = 10_000, preferencesFile: string | null = portPreferencesFile) {
+  private opener: (url: string) => Promise<unknown>;
+  private timeout: number;
+  constructor(opener: (url: string) => Promise<unknown> = open, timeout = 10_000, preferencesFile: string | null = portPreferencesFile) {
+    this.opener = opener; this.timeout = timeout;
     this.ports = new PortPreferences(preferencesFile);
   }
   private serial<T>(action: () => Promise<T>): Promise<T> {

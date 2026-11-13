@@ -7,11 +7,11 @@ import { readFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { gzipSync, deflateSync, brotliCompressSync } from 'node:zlib';
 import { WebSocket, WebSocketServer } from 'ws';
-import { Sessions } from '../src/sessions.js';
-import { createSessionProxy } from '../src/proxy.js';
-import { startMcp } from '../src/mcp.js';
+import { Sessions } from '../src/sessions.ts';
+import { createSessionProxy } from '../src/proxy.ts';
+import { startMcp } from '../src/mcp.ts';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { scriptPath } from '../src/inject.js';
+import { scriptPath } from '../src/inject.ts';
 
 type Status = { session_id: string; proxy_url: string; probe_status: number; cookie_count: number; reverse_proxy_log_path: string };
 async function listen(server: Server) {

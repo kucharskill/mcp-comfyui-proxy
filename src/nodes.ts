@@ -1,7 +1,7 @@
 import * as z from 'zod/v4';
-import { readJson, retryableBackendRead } from './backend.js';
-import type { PromiseCache } from './cache-promise.js';
-import { retryPromise } from './retry-promise.js';
+import { readJson, retryableBackendRead } from './backend.ts';
+import type { PromiseCache } from './cache-promise.ts';
+import { retryPromise } from './retry-promise.ts';
 
 const nodeSchema = z.object({
   input: z.record(z.string(), z.unknown()), output: z.array(z.unknown()),

@@ -3,7 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Socket } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
 import * as z from 'zod/v4';
-import type { LogEvent } from './log.js';
+import type { LogEvent } from './log.ts';
 
 export const bridgePath = '/_comfy_mcp/ws';
 const tabsSchema = z.array(z.object({ workflow_tab_id: z.string().min(1).max(100), name: z.string().max(1000),
@@ -19,7 +19,12 @@ export class BrowserBridge {
   private focusCounter = 0;
   private nextWorkflowId = 1;
   private heartbeat: NodeJS.Timeout;
-  constructor(private log: LogEvent, private timeout = 30_000, private backendUrl?: string, private idPrefix = randomUUID().slice(0, 8)) {
+  private log: LogEvent;
+  private timeout: number;
+  private backendUrl: string | undefined;
+  private idPrefix: string;
+  constructor(log: LogEvent, timeout = 30_000, backendUrl?: string, idPrefix = randomUUID().slice(0, 8)) {
+    this.log = log; this.timeout = timeout; this.backendUrl = backendUrl; this.idPrefix = idPrefix;
     this.heartbeat = setInterval(() => {
       for (const [socket, connection] of this.connections) {
         if (!connection.alive) { socket.terminate(); continue; }

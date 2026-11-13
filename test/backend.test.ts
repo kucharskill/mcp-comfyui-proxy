@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { Sessions } from '../src/sessions.js';
-import { startMcp } from '../src/mcp.js';
-import { backendHistory, SessionJobs } from '../src/backend.js';
+import { Sessions } from '../src/sessions.ts';
+import { startMcp } from '../src/mcp.ts';
+import { backendHistory, SessionJobs } from '../src/backend.ts';
 import { gzipSync } from 'node:zlib';
 
 async function listen(server: Server) {

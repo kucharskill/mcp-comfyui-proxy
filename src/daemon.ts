@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { serverInfo } from './settings.js';
+import { serverInfo } from './settings.ts';
 
 export const daemonLogPath = (port: number) => join(tmpdir(), 'comfyui-mcp-runtime', `http-${port}.log`);
 
@@ -30,7 +30,7 @@ async function ensureHttp(port: number) {
   const logPath = daemonLogPath(port);
   await mkdir(dirname(logPath), { recursive: true });
   const log = await open(logPath, 'a');
-  const entry = fileURLToPath(new URL('./index.js', import.meta.url));
+  const entry = fileURLToPath(new URL('./index.ts', import.meta.url));
   try {
     const child = spawn(process.execPath, [entry], {
       cwd: dirname(entry), env: { ...process.env, COMFY_MCP_PORT: String(port) },
@@ -52,7 +52,8 @@ async function ensureHttp(port: number) {
 export class HttpBackend {
   private connection?: { pid: number; client: Promise<Client> };
   private starting?: Promise<Client>;
-  constructor(private port: number) {}
+  private port: number;
+  constructor(port: number) { this.port = port; }
   private async connect() {
     const pid = await ensureHttp(this.port);
     if (this.connection?.pid === pid) return this.connection.client;

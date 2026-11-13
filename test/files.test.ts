@@ -6,8 +6,8 @@ import { mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { Sessions } from '../src/sessions.js';
-import { startMcp } from '../src/mcp.js';
+import { Sessions } from '../src/sessions.ts';
+import { startMcp } from '../src/mcp.ts';
 
 test('backend transfers use session auth, native collision names and type/path without URLs or overwrite options', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'comfy-transfer-'));
