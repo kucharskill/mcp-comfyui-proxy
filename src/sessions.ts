@@ -125,7 +125,7 @@ export class Sessions {
   async backendNodeInfo(sessionId: string, args: NodeInfoArgs) {
     const session = this.sessions.get(sessionId);
     if (!session) throw new Error('SESSION_NOT_FOUND');
-    const data = await backendNodeInfo(session.proxy.url, args);
+    const data = await backendNodeInfo(session.proxy.url, args, session.proxy.promiseCache);
     session.log.write('backend.node_info', { mode: args.node_type ? 'definition' : 'search',
       ...(data.nodes ? { count: data.nodes.length, total: data.total } : {}), ...('error' in data ? { error: data.error } : {}) });
     return { session_id: sessionId, ...data };

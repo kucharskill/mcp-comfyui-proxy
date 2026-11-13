@@ -6,10 +6,12 @@ import { describeUrl, type LogEvent } from './log.js';
 import { attachInjection, scriptPath, validationPath, serveScript } from './inject.js';
 import { BrowserBridge, bridgePath } from './browser.js';
 import { SessionJobs } from './backend.js';
+import { PromiseCache } from './cache-promise.js';
 
 export async function createSessionProxy(target: URL, initialCookies: string[] = [], log: LogEvent = () => {}, preferredPort?: number,
   options: { sessionId?: string; activity?: () => void } = {}) {
   const jar = new CookieJar();
+  const promiseCache = new PromiseCache();
   const browser = new BrowserBridge(log, 30_000, target.origin + target.pathname, options.sessionId);
   const jobs = new SessionJobs();
   const sockets = new Set<Socket>();
@@ -53,6 +55,7 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
     lastActivity = new Date().toISOString();
     if (req.headers.authorization && req.headers.authorization !== authorization) {
       authorization = req.headers.authorization;
+      promiseCache.clear();
       log('authorization.updated', { request_id: requests });
     }
     delete req.headers.cookie;
@@ -88,6 +91,8 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
     outgoing.on('response', captureResponse);
   });
   proxy.on('proxyRes', (response, req) => {
+    if (req.method === 'POST' && response.statusCode === 200 &&
+      /^\/(api\/)?upload\/(image|mask)\/?$/.test(new URL(req.url ?? '/', localUrl).pathname)) promiseCache.clear('nodes');
     const context = contexts.get(req);
     if (context) context.setCookies = response.headers['set-cookie']?.length ?? 0;
     capture(response.headers['set-cookie'] ?? [], upstreamUrl(req));
@@ -171,10 +176,11 @@ export async function createSessionProxy(target: URL, initialCookies: string[] =
     return req.headers.host === new URL(localUrl).host && (!req.headers.origin || req.headers.origin === localUrl);
   }
   return {
-    url: localUrl + '/', requestHeaders, browser, jobs,
+    url: localUrl + '/', requestHeaders, browser, jobs, promiseCache,
     status: () => ({ ...browser.status(), requests, last_activity: lastActivity, last_error: lastError, authorization_present: Boolean(authorization),
       cookie_count: (jar.serializeSync()?.cookies ?? []).filter(c => (Cookie.fromJSON(c)?.expiryTime() ?? 0) > Date.now()).length }),
     close: async () => {
+      promiseCache.clear();
       browser.close();
       for (const socket of [...sockets, ...upstreamSockets]) socket.destroy();
       if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

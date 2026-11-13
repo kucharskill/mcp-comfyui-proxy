@@ -15,10 +15,15 @@ const fileSchema = z.object({ filename: z.string().min(1), subfolder: z.string()
 export async function readJson(url: URL, invalidResponse = 'BACKEND_INVALID_JOBS_RESPONSE', options: RequestInit = {}) {
   let response: Response;
   try { response = await fetch(url, { ...options, redirect: 'manual', signal: options.signal ?? AbortSignal.timeout(30_000) }); }
-  catch { throw new Error('BACKEND_UNREACHABLE'); }
+  catch (cause) { throw new Error('BACKEND_UNREACHABLE', { cause }); }
   if (!response.ok) { await response.body?.cancel(); throw new Error(`BACKEND_HTTP_${response.status}`); }
   try { return await response.json() as unknown; }
   catch { throw new Error(invalidResponse); }
+}
+
+export function retryableBackendRead(error: Error) {
+  if (/^BACKEND_HTTP_(408|429|500|502|503|504)$/.test(error.message)) return true;
+  return error.message === 'BACKEND_UNREACHABLE' && !(error.cause instanceof Error && error.cause.name === 'AbortError');
 }
 
 export async function backendInputsList(proxyUrl: string) {
