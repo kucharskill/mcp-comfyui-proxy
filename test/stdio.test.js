@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { startMcp } from '../src/mcp.js';
+import { serverInfo } from '../src/settings.js';
+import { Sessions } from '../src/sessions.js';
 
 async function listen(server) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -20,7 +23,7 @@ async function unusedPort() {
 async function stdio(port) {
   const client = new Client({ name: 'stdio-test', version: '1' });
   const transport = new StdioClientTransport({ command: process.execPath,
-    args: [fileURLToPath(new URL('../src/stdio.js', import.meta.url))],
+    args: [fileURLToPath(new URL('../src/stdio.js', import.meta.url)), '--local'],
     env: { ...process.env, COMFY_MCP_PORT: String(port) }, stderr: 'pipe' });
   let stderr = '';
   transport.stderr?.on('data', chunk => { stderr += chunk.toString(); });
@@ -72,7 +75,7 @@ test('stdio discovery stays offline; concurrent first calls share one detached H
   assert.equal((await health(port)).pid, first.pid);
 
   await stopDaemon(port);
-  // Existing CLI instances can start a replacement after an actual daemon exit.
+  // Existing stdio adapters delegate to a fresh CLI after an actual daemon exit.
   await a.client.listTools(); await a.client.ping(); await absent(port);
   assert.deepEqual(data(await a.client.callTool({ name: 'status', arguments: {} })), { sessions: [] });
   const replacement = await health(port);
@@ -83,12 +86,33 @@ test('stdio discovery stays offline; concurrent first calls share one detached H
   assert.equal(a.stderr(), ''); assert.equal(b.stderr(), '');
 });
 
+test('newer CLI releases reuse compatible HTTP sessions without replacing the server', async t => {
+  const backend = createServer((_req, res) => res.writeHead(200).end('fixture'));
+  const backendPort = await listen(backend);
+  const sessions = new Sessions(async () => {}, 1000, null);
+  const existing = await sessions.connect(`http://127.0.0.1:${backendPort}/`);
+  const app = await startMcp(0, sessions);
+  const port = Number(new URL(app.url).port), version = serverInfo.version;
+  serverInfo.version = '0.0.0-older-runtime';
+  const connection = await stdio(port);
+  t.after(async () => {
+    serverInfo.version = version; await connection.client.close(); await app.close();
+    await new Promise(resolve => backend.close(resolve));
+  });
+  assert.equal((await health(port)).version, '0.0.0-older-runtime');
+  const result = data(await connection.client.callTool({ name: 'status', arguments: {} }));
+  assert.equal(result.sessions[0].session_id, existing.session_id);
+  assert.equal(result.sessions[0].proxy_url, existing.proxy_url);
+  assert.equal((await health(port)).pid, process.pid);
+});
+
 test('stdio refuses an incompatible or unresponsive listener without starting or replacing a server', async t => {
-  for (const mode of ['foreign', 'hanging']) await t.test(mode, async t => {
+  for (const mode of ['foreign', 'incompatible', 'hanging']) await t.test(mode, async t => {
     let requests = 0;
     const server = createServer((_req, res) => {
       requests++;
       if (mode === 'foreign') res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ name: 'another-app', pid: process.pid }));
+      if (mode === 'incompatible') res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ name: 'comfyui-proxy', protocol_version: 999, pid: process.pid }));
     });
     const port = await listen(server), connection = await stdio(port);
     t.after(async () => {
@@ -98,7 +122,7 @@ test('stdio refuses an incompatible or unresponsive listener without starting or
     await connection.client.listTools(); await connection.client.ping(); assert.equal(requests, 0);
     const reply = await connection.client.callTool({ name: 'status', arguments: {} });
     assert.equal(reply.isError, true);
-    assert.match((reply.content[0]).text, mode === 'foreign' ? /HTTP_SERVER_INCOMPATIBLE/ : /HTTP_SERVER_UNRESPONSIVE/);
+    assert.match((reply.content[0]).text, mode === 'hanging' ? /HTTP_SERVER_UNRESPONSIVE/ : /HTTP_SERVER_INCOMPATIBLE/);
     assert.equal(requests, 1); assert(server.listening);
   });
 });

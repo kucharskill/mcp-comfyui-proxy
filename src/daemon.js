@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { serverInfo } from './settings.js';
+import { serverInfo, protocolVersion } from './settings.js';
 
 /** @param {number} port */
 export const daemonLogPath = (port) => join(tmpdir(), 'comfyui-mcp-runtime', `http-${port}.log`);
@@ -20,7 +20,7 @@ async function health(port) {
     throw new Error('HTTP_SERVER_UNRESPONSIVE');
   }
   const data = await response.json().catch(() => null);
-  if (!response.ok || data?.name !== serverInfo.name || data.version !== serverInfo.version || !Number.isInteger(data.pid)) {
+  if (!response.ok || data?.name !== serverInfo.name || data.protocol_version !== protocolVersion || !Number.isInteger(data.pid)) {
     throw new Error('HTTP_SERVER_INCOMPATIBLE');
   }
   return data.pid;

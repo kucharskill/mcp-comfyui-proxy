@@ -3,7 +3,7 @@ import { NodeStreamableHTTPServerTransport, localhostHostValidation, localhostOr
 import { Sessions } from './sessions.js';
 import { workflowResultSchema, runResultSchema, summary, readWorkflow, writeWorkflow } from './workflow.js';
 import { createToolServer } from './tools.js';
-import { serverInfo } from './settings.js';
+import { serverInfo, protocolVersion } from './settings.js';
 
 /** @param {Sessions} sessions @param {() => void} [activity] */
 export function createMcp(sessions, activity = () => {}) {
@@ -70,7 +70,7 @@ export async function startMcp(port = 37861, sessions = new Sessions(), idleMs =
     if (!validateHost(req, res) || !validateOrigin(req, res)) return;
     if (req.url === '/health' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify({ ...serverInfo, pid: process.pid }));
+      res.end(JSON.stringify({ ...serverInfo, protocol_version: protocolVersion, pid: process.pid }));
       return;
     }
     if (req.url !== '/mcp') { res.writeHead(404).end(); return; }

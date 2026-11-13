@@ -1,0 +1,54 @@
+#!/usr/bin/env node
+import { configuredPort, serverInfo } from './settings.js';
+
+// Use the real SDK for both manifest generation and argument validation, offline.
+/** @template T @param {(client: import('@modelcontextprotocol/client').Client) => Promise<T>} action @returns {Promise<T>} */
+async function withTools(action) {
+  const [{ Client, InMemoryTransport }, { createToolServer }, { HttpBackend }] = await Promise.all([
+    import('@modelcontextprotocol/client'), import('./tools.js'), import('./daemon.js'),
+  ]);
+  let backend;
+  const mcp = createToolServer(async (name, args, signal) => {
+    backend ??= new HttpBackend(configuredPort());
+    const client = await backend.getClient();
+    return client.callTool({ name, arguments: args }, { signal, timeout: 180_000 });
+  });
+  const client = new Client(serverInfo);
+  const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+  try {
+    await Promise.all([mcp.connect(serverTransport), client.connect(clientTransport)]);
+    return await action(client);
+  } finally {
+    await Promise.allSettled([client.close(), mcp.close(), backend?.close()]);
+  }
+}
+
+const args = process.argv.slice(2);
+try {
+  if (!args.length || args[0] === 'mcp' || args[0] === '--local') {
+    await import('./stdio.js');
+  } else if (args[0] === '--tool-manifest' && args.length === 1) {
+    console.log(JSON.stringify(await withTools(client => client.listTools())));
+  } else if (args[0] === '--execute-tool' && args.length === 2) {
+    let result;
+    try {
+      let input = '';
+      for await (const chunk of process.stdin) input += chunk;
+      let parameters;
+      try { parameters = JSON.parse(input); }
+      catch { throw new Error('CLI_INVALID_ARGUMENTS_JSON'); }
+      result = await withTools(client => client.callTool({ name: args[1], arguments: parameters }, { timeout: 180_000 }));
+    } catch (error) {
+      // The operation may have reached HTTP. Report it once; never retry it here.
+      result = { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : 'CLI_REQUEST_FAILED' }] };
+    }
+    console.log(JSON.stringify(result));
+  } else if (args[0] === '--version' && args.length === 1) {
+    console.log(serverInfo.version);
+  } else {
+    throw new Error('Usage: comfyui-mcp [mcp [--local] | --tool-manifest | --execute-tool NAME | --version]');
+  }
+} catch (error) {
+  console.error(error instanceof Error ? error.message : 'CLI_FAILED');
+  process.exitCode = 1;
+}

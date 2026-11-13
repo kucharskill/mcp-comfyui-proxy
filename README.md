@@ -17,21 +17,40 @@ Opcjonalnie ustaw `COMFY_MCP_PORT`. Serwer i proxy nasłuchują wyłącznie na `
 
 ## Stdio dla agentów
 
-Po `npm ci` zarejestruj CLI w Codexie:
+Po `npm ci` zarejestruj lokalny adapter w Codexie:
 
 ```powershell
-codex mcp add comfyui -- node E:/mpc/confyui/src/stdio.js
+codex mcp add comfyui -- node E:/mpc/confyui/src/stdio.js --local
 ```
 
-Konfiguracja klienta używa polecenia `node` z bezwzględną ścieżką do `src/stdio.js`; katalog roboczy klienta może być dowolny. Bez globalnego instalowania paczek. Lokalny skrypt npm to `npm run --silent start:stdio`, a paczka ma także wejście CLI `comfyui-mcp`. Dla dłuższych transferów ustaw w kliencie timeout wywołania na co najmniej 180 sekund (`tool_timeout_sec = 180` w konfiguracji Codexa).
+Konfiguracja klienta używa polecenia `node` z bezwzględną ścieżką do `src/stdio.js`; katalog roboczy klienta może być dowolny. `--local` uruchamia za każdym razem CLI z tego checkoutu, bez npm i bez globalnego instalowania paczek. Lokalny skrypt npm to `npm run --silent start:stdio`. Dla dłuższych transferów ustaw w kliencie timeout wywołania na co najmniej 180 sekund (`tool_timeout_sec = 180` w konfiguracji Codexa).
 
-CLI odpowiada na `initialize`, `ping` i `tools/list` bez połączeń HTTP, tworzenia sesji i uruchamiania serwera. SDK waliduje argumenty lokalnie. Nazwy, opisy i schematy wszystkich narzędzi pochodzą z jednego modułu `src/tools.js`, współdzielonego z HTTP. Nie ma drugiej listy ani kopii opisów. Pierwsze poprawne `tools/call`, także `status`, sprawdza `GET /health`, w razie braku nasłuchu uruchamia niezależny proces HTTP i czeka na gotowość. Właściwa operacja, w tym obsługa lokalnych plików workflow, wykonuje się wyłącznie przez HTTP.
+Stdio jest cienkim adapterem protokołu, bez importowania definicji narzędzi i logiki HTTP. Przy starcie oraz każdym `tools/list` pobiera z CLI maszynowy manifest. Zmianę manifestu zgłasza standardowym `notifications/tools/list_changed`; klient decyduje, kiedy ponownie pobierze listę. `ping` obsługuje lokalnie SDK. Samo odkrywanie narzędzi nie tworzy sesji ani nie uruchamia HTTP. Nazwy, opisy i schematy pochodzą wyłącznie z `src/tools.js`. CLI generuje manifest przez ten sam SDK co HTTP, bez parsowania helpa i powielania schematów.
+
+`tools/call` uruchamia nowy proces CLI, przekazuje nazwę narzędzia i argumenty JSON przez stdin, następnie zwraca wynik MCP. CLI waliduje argumenty tym samym SDK przed próbą uruchomienia HTTP. Pierwsze poprawne wywołanie, także `status`, sprawdza `GET /health`, w razie braku nasłuchu uruchamia niezależny proces HTTP i czeka na gotowość. Właściwa operacja, w tym obsługa lokalnych plików workflow, wykonuje się wyłącznie przez HTTP. Wynik domenowy zachowuje oryginalne `content` i `isError`. Błąd uruchomienia CLI lub niepoprawny JSON odpowiedzi jest błędem narzędzia, bez ponowienia operacji. Timeout procesu CLI wynosi 180 sekund.
+
+Bez `--local` adapter wykonuje każde odpytanie manifestu i każde zlecenie przez `npx -y --prefer-online <package.json.name>@latest`. npm sprawdza aktualność i wykorzystuje własny cache. Błędy npm są raportowane; nie przełączamy się po cichu na lokalne źródła. Ten tryb wymaga opublikowanej paczki. Obecny projekt jest nadal prywatny i nieopublikowany, dlatego lokalna konfiguracja używa `--local`.
+
+Nowe procesy CLI mogą używać aktualnego kodu bez restartu adaptera ani klienta MCP. Działający HTTP zachowuje załadowany kod, sesje, autoryzację i skrypt przeglądarki do zakończenia procesu. Zgodne wersje CLI i HTTP współpracują na podstawie `protocol_version`, niezależnie od wersji npm. Nowy HTTP uruchomiony po wyłączeniu poprzedniego pochodzi z bieżącego CLI. Nie zastępujemy działającego HTTP przy aktualizacji; nowe narzędzie nieobsługiwane przez starszy HTTP może do tego czasu zwrócić błąd. Zmiana kodu samego adaptera wymaga jego ponownego uruchomienia.
+
+## CLI
+
+Punkt wejścia paczki `comfyui-mcp` prowadzi do `src/cli.js`. Bez argumentów albo z `mcp` uruchamia adapter stdio. Przykłady lokalne:
+
+```powershell
+node src/cli.js mcp --local
+node src/cli.js --tool-manifest
+'{}' | node src/cli.js --execute-tool status
+node src/cli.js --version
+```
+
+`--tool-manifest` zwraca JSON z listą narzędzi i ich schematami bez HTTP. `--execute-tool NAME` czyta jeden obiekt argumentów JSON ze stdin i zwraca wynik MCP jako JSON. `--version` zwraca wersję z `package.json`. Diagnostyka procesu nie trafia do stdout protokołu.
 
 Wiele CLI współdzieli jeden proces HTTP na wybranym porcie. Równoczesne próby startu rozstrzyga zajęcie portu, bez dodatkowego pliku blokady lub rejestru PID. HTTP działa dalej po zamknięciu CLI i agenta. Log procesu znajduje się w `%TEMP%\comfyui-mcp-runtime\http-<port>.log`; jest oddzielny od logów sesji proxy. CLI nie przekazuje tych logów na stdout, które służy wyłącznie protokołowi MCP.
 
 HTTP wyłącza się po 30 minutach bezczynności, zamykając proxy i WebSockety oraz zapominając sesje, autoryzację i ID workflow. Nie zatrzymuje backendu ani renderowania. Poprawne wywołanie narzędzia zeruje licznik na początku i po zakończeniu, także gdy operacja zwróci błąd. W przeglądarce licznik zerują żądania modyfikujące (np. run, zapis, upload), nawigacja HTML i pobrania `/view`. Automatyczne odpytywanie przez GET, skrypty statyczne, focus, inwentaryzacja zakładek i ping/pong nie zerują licznika. Samo `initialize`, `tools/list`, `ping` i `/health` także go nie podtrzymują. Nie ma osobnej blokady dla trwającego uploadu. Kolejne polecenie przez stdio uruchomi HTTP ponownie, ale stare ID dadzą `SESSION_NOT_FOUND` albo `WORKFLOW_NOT_FOUND`; potrzebny jest nowy `connect`.
 
-`/health` sprawdza nazwę i wersję serwera oraz podaje jego PID. Obcy listener lub niezgodna wersja daje `HTTP_SERVER_INCOMPATIBLE`; brak odpowiedzi zajętego portu daje `HTTP_SERVER_UNRESPONSIVE`. CLI nie zabija ani nie zastępuje takiego procesu. Timeout uruchamiania daje `HTTP_START_FAILED` ze ścieżką logu. Po rzeczywistym zakończeniu HTTP kolejne wywołanie narzędzia może uruchomić nowy proces. Sesje pozostają pamięciowe: po restarcie HTTP potrzebny jest nowy `connect`. Wywołania narzędzi nie są automatycznie ponawiane po błędzie, aby nie powtórzyć uploadu, zapisu lub generowania.
+`/health` zwraca nazwę, wersję paczki, `protocol_version` i PID serwera. CLI sprawdza nazwę, zgodność protokołu i PID. Obcy listener, brak wersji protokołu lub jej niezgodność daje `HTTP_SERVER_INCOMPATIBLE`; brak odpowiedzi zajętego portu daje `HTTP_SERVER_UNRESPONSIVE`. CLI nie zabija ani nie zastępuje takiego procesu. Timeout uruchamiania daje `HTTP_START_FAILED` ze ścieżką logu. Po rzeczywistym zakończeniu HTTP kolejne wywołanie narzędzia może uruchomić nowy proces. Sesje pozostają pamięciowe: po restarcie HTTP potrzebny jest nowy `connect`. Wywołania narzędzi nie są automatycznie ponawiane po błędzie, aby nie powtórzyć uploadu, zapisu lub generowania.
 
 Do lokalnych testów uruchom `test-confy-server.cmd`. Skrypt przygotowuje ComfyUI 0.45.0 przez `uvx` w `%TEMP%\comfyui-test`, z Pythonem 3.12 i zależnościami CPU, bez Managera i wag modeli. Pliki pomocnicze instalatora trafiają do `%TEMP%\comfyui-test-setup`. Następnie uruchamia serwer na `http://127.0.0.1:8189/`. Pierwsze uruchomienie pobiera źródła i zależności; kolejne korzystają z gotowego środowiska. Po usunięciu katalogu przez czyszczenie TEMP to samo polecenie odtwarza instalację. Cache pakietów obsługuje istniejąca konfiguracja uv. Wymagane są `uvx` i `git` dostępne jako polecenia. Zamknięcie serwera: Ctrl+C. Skrypt nie uruchamia MCP ani nie zmienia jego połączeń.
 
@@ -180,8 +199,11 @@ Download wymaga `session_id`, zdalnego `path` i bezwzględnego lokalnego `file`.
 
 - `src/index.js`: uruchomienie i zamknięcie procesu.
 - `src/mcp.js`: wykonanie narzędzi oraz transport HTTP.
-- `src/tools.js`: wspólne definicje i rejestracja narzędzi dla HTTP oraz stdio.
-- `src/stdio.js`: lokalny transport stdio i przekazywanie wywołań do HTTP.
+- `src/tools.js`: jedyne definicje i rejestracja narzędzi, wspólne dla HTTP i CLI.
+- `src/cli.js`: manifest, walidacja argumentów i przekazywanie zlecenia do HTTP.
+- `src/stdio.js`: wejście transportu stdio, z lokalnym lub publikowanym CLI.
+- `src/adapter.js`: transparentne delegowanie tools/list i tools/call do CLI.
+- `src/cli-runner.js`: wykonanie lokalnego CLI albo npx @latest i odbiór JSON.
 - `src/daemon.js`: start w tle na żądanie i połączenie z procesem HTTP.
 - `src/settings.js`: wspólna identyfikacja serwera i port.
 - `src/sessions.js`: sprawdzenie adresu i cykl życia sesji.

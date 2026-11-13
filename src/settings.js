@@ -1,4 +1,9 @@
-export const serverInfo = { name: 'comfyui-proxy', version: '0.2.0' };
+import { readFileSync } from 'node:fs';
+
+export const packageInfo = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+export const serverInfo = { name: 'comfyui-proxy', version: packageInfo.version };
+// Compatibility of the CLI/HTTP contract, independent of npm release versions.
+export const protocolVersion = 1;
 
 export function configuredPort() {
   const port = Number(process.env.COMFY_MCP_PORT ?? 37861);
