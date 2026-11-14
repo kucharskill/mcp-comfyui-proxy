@@ -1,7 +1,6 @@
 {
-  "name": "comfyui-mcp-local",
+  "name": "mcp-comfyui-proxy",
   "version": "0.3.0",
-  "private": true,
   "license": "MIT",
   "type": "module",
   "files": [
@@ -12,6 +11,17 @@
     "comfyui-mcp": "src/cli.js"
   },
   "description": "Local HTTP MCP with isolated ComfyUI reverse-proxy sessions",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kucharskill/mcp-comfyui-proxy.git"
+  },
+  "homepage": "https://github.com/kucharskill/mcp-comfyui-proxy#readme",
+  "bugs": {
+    "url": "https://github.com/kucharskill/mcp-comfyui-proxy/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
     "node": ">=24.12.0"
   },

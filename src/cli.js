@@ -24,6 +24,7 @@ async function withTools(action) {
 }
 
 const args = process.argv.slice(2);
+const usage = 'Usage: comfyui-mcp [mcp [--local] | --tool-manifest | --execute-tool NAME | --version | --help]';
 try {
   if (!args.length || args[0] === 'mcp' || args[0] === '--local') {
     await import('./stdio.js');
@@ -45,8 +46,10 @@ try {
     console.log(JSON.stringify(result));
   } else if (args[0] === '--version' && args.length === 1) {
     console.log(serverInfo.version);
+  } else if (['--help', '-h'].includes(args[0]) && args.length === 1) {
+    console.log(usage);
   } else {
-    throw new Error('Usage: comfyui-mcp [mcp [--local] | --tool-manifest | --execute-tool NAME | --version]');
+    throw new Error(usage);
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'CLI_FAILED');
