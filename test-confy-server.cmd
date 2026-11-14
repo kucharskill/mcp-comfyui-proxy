@@ -26,8 +26,8 @@ set "COMFY_TEST_EXIT=%errorlevel%"
 if not "%COMFY_TEST_EXIT%"=="0" goto done
 
 :launch
-echo ComfyUI test server: http://127.0.0.1:8189/
-uvx --python 3.12 --from comfy-cli@latest comfy --skip-prompt --where local --workspace "%COMFY_TEST_DIR%" launch -- --cpu --listen 127.0.0.1 --port 8189 --disable-auto-launch --disable-partner-nodes
+echo ComfyUI test server: http://127.0.0.1:58189/ ^(stops automatically after one hour^)
+powershell -NoProfile -Command "$ErrorActionPreference = 'Stop'; $launchArgs = '--python 3.12 --from comfy-cli@latest comfy --skip-prompt --where local --workspace ' + [char]34 + $env:COMFY_TEST_DIR + [char]34 + ' launch -- --cpu --listen 127.0.0.1 --port 58189 --disable-auto-launch --disable-partner-nodes'; $server = Start-Process uvx -ArgumentList $launchArgs -NoNewWindow -PassThru; $null = $server.Handle; if ($server.WaitForExit(3600000)) { exit $server.ExitCode }; Write-Host 'One-hour test limit reached. Stopping the test server...'; taskkill /PID $server.Id /T /F; exit $LASTEXITCODE"
 set "COMFY_TEST_EXIT=%errorlevel%"
 :done
 popd
