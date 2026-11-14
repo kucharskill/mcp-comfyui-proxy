@@ -153,7 +153,7 @@ npm run start:stdio
 
 Local stdio uses `--local` to run this checkout's CLI without npm lookups. `npm start` runs HTTP manually. Files in `extension/` are served directly: refresh the page after editing them. Restart HTTP after changing server code. Development checks are available through `npm test`.
 
-On Windows, `test-confy-server.cmd` prepares a CPU-only ComfyUI 0.45.0 fixture under `%TEMP%` using `uvx` and `git`.
+On Windows, `test-confy-server.cmd` starts the latest stable ComfyUI in CPU mode using `uvx` and `git`. It updates an existing workspace or installs it on first use. The workspace and package cache are stored in `%TEMP%\comfyui-test-latest`.
 
 ## Diagnostics
 
