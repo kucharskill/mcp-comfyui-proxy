@@ -1,5 +1,7 @@
 # ComfyUI MCP Proxy
 
+Available on [npm](https://www.npmjs.com/package/mcp-comfyui-proxy), with release notes on [GitHub](https://github.com/kucharskill/mcp-comfyui-proxy/releases).
+
 Control ComfyUI workflows through MCP and a local reverse proxy. The proxy opens ComfyUI in your browser and injects JavaScript for working with its actual workflow tabs. No custom nodes, browser extension, userscript, Comfy CLI, Python environment or GPU are required on the MCP machine.
 
 Requirements: an existing ComfyUI HTTP(S) backend and Node.js 24.12 or later with npm. All runtime code is JavaScript, with no build step or compiler. Rendering uses your backend and may incur its normal GPU/provider charges.
