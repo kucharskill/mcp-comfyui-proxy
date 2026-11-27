@@ -59,6 +59,37 @@ test('discovery SHA-256 includes exact target arguments, cwd and all sorted env 
   assert.notEqual(discoveryKey({ ...base, args: ['a', 'bc'] }), discoveryKey({ ...base, args: ['ab', 'c'] }));
 });
 
+test('launch-specific PATH, INIT_ and NPM_ env never change the key, including mixed case on every platform', () => {
+  for (const platform of ['win32', 'linux']) {
+    const base = target(), expected = discoveryKey(base, [], platform);
+    for (const name of ['PATH', 'Path', 'pAtH', 'INIT_CWD', 'iNiT_other', 'INIT_', 'npm_config_local_prefix',
+      'npm_package_json', 'NPM_CONFIG_LOCAL_PREFIX', 'NPM_PACKAGE_JSON', 'nPm_other', 'NPM_']) {
+      const env = { ...base.env, [name]: 'first-launch' };
+      const before = JSON.stringify(env);
+      assert.equal(discoveryKey({ ...base, env }, [], platform), expected);
+      assert.equal(JSON.stringify(env), before);
+      env[name] = 'another-launch';
+      assert.equal(discoveryKey({ ...base, env }, [], platform), expected);
+    }
+    assert.notEqual(discoveryKey({ ...base, env: { ...base.env, APP_MODE: 'production' } }, [], platform), expected);
+    for (const name of ['PATHEXT', 'PATH_EXTRA', 'INITIAL_VALUE', 'NPMISH']) {
+      assert.notEqual(discoveryKey({ ...base, env: { ...base.env, [name]: 'significant' } }, [], platform), expected);
+    }
+    assert.equal(discoveryKey({ ...base, env: { ...base.env, CUSTOM_IGNORED: 'ignored' } }, ['CUSTOM_IGNORED'], platform), expected);
+  }
+});
+
+test('CLI still receives original launch-specific env values excluded from the discovery key', async () => {
+  const names = ['pAtH', 'iNiT_CwD', 'npm_config_local_prefix', 'NPM_PACKAGE_JSON', 'nPm_SAMPLE', 'APP_MODE'];
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:PATH$|INIT_|NPM_)/i.test(name)));
+  const expected = Object.fromEntries(names.map(name => [name, `fixture-${name}`]));
+  Object.assign(env, expected);
+  const script = `console.log(JSON.stringify(Object.fromEntries(${JSON.stringify(names)}.map(name=>[name,process.env[name]]))))`;
+  const run = createCliRunner({ command: process.execPath, args: ['--input-type=module', '-e', script], env });
+  assert.deepEqual(await run([]), expected);
+  assert(names.every(name => run.target([]).env[name] === expected[name]));
+});
+
 test('cache has fixed expiry, validates disk records and never persists invocation env or tool results', async t => {
   const dir = await directory(t);
   let now = 1000, calls = 0;

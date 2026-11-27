@@ -28,6 +28,7 @@ export function discoveryKey({ command, args, cwd, env }, ignored = [], platform
   const excluded = new Set(['CODEX_TOOL_CALL_ID', ...ignored].map(normalize));
   const entries = new Map();
   for (const name of Object.keys(env).sort()) {
+    if (/^(?:PATH$|INIT_|NPM_)/i.test(name)) continue;
     const key = normalize(name);
     if (!excluded.has(key) && env[name] !== undefined && !entries.has(key)) entries.set(key, String(env[name]));
   }
