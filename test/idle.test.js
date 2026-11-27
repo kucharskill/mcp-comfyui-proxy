@@ -55,7 +55,7 @@ test('idle shutdown ignores discovery, health, bridge focus/tabs/pings and backg
   await assert.rejects(fetch(new URL('/health', app.url)));
 });
 
-test('actual tools and browser mutations reset idle countdown without an in-flight blocker', async t => {
+test('actual tools and browser mutations reset idle countdown', async t => {
   const backend = await upstream(), sessions = new Sessions(async () => {}, 1000, null);
   const app = await startMcp(0, sessions, 1000), client = new Client({ name: 'activity-test', version: '1' });
   t.after(async () => { await client.close(); await app.close(); await backend.close(); });
@@ -69,6 +69,35 @@ test('actual tools and browser mutations reset idle countdown without an in-flig
   await delay(550);
   assert.equal((await fetch(new URL('/health', app.url))).status, 200);
   await waitClosed(app, 2000);
+});
+
+test('startup discovery gets a short lifetime and does not extend it with init/list/ping', async t => {
+  const app = await startMcp(0, undefined, 2000, 250);
+  const client = new Client({ name: 'short-discovery-test', version: '1' });
+  t.after(async () => { await client.close(); await app.close(); });
+  await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
+  const poll = setInterval(() => { void client.listTools().catch(() => {}); void client.ping().catch(() => {}); }, 40);
+  t.after(() => clearInterval(poll));
+  await waitClosed(app, 1500);
+});
+
+test('overlapping active tools cannot expire; idle resumes after the last result', async t => {
+  const sessions = new Sessions(async () => {}, 1000, null), pending = [];
+  sessions.status = () => new Promise(resolve => pending.push(resolve));
+  const app = await startMcp(0, sessions, 250, 1000);
+  const client = new Client({ name: 'active-work-test', version: '1' });
+  t.after(async () => { pending.forEach(resolve => resolve({ sessions: [] })); await client.close(); await app.close(); });
+  await client.connect(new StreamableHTTPClientTransport(new URL(app.url)));
+  const calls = [client.callTool({ name: 'status', arguments: {} }), client.callTool({ name: 'status', arguments: {} })];
+  for (let i = 0; pending.length < 2 && i < 100; i++) await delay(10);
+  assert.equal(pending.length, 2);
+  await delay(400);
+  assert.equal((await fetch(new URL('/health', app.url))).status, 200);
+  pending[0]({ sessions: [] }); await calls[0];
+  await delay(400);
+  assert.equal((await fetch(new URL('/health', app.url))).status, 200);
+  pending[1]({ sessions: [] }); await calls[1];
+  await waitClosed(app, 1500);
 });
 
 test('a fresh server session cannot route an old ID to a new workflow with the same internal tab ID', async t => {

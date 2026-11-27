@@ -157,6 +157,12 @@ On Windows, `test-confy-server.cmd` starts the latest stable ComfyUI in CPU mode
 
 ## Diagnostics
 
+Stdio initialization and legacy MCP ping are handled locally by the SDK. Tool discovery uses a shared cache in `%TEMP%\comfyui-mcp-runtime\discovery` on Windows (the user's temporary directory on other platforms). Fresh entries let additional wrapper processes list tools without launching CLI or HTTP. The default expiry is 10 minutes from a successful refresh; cache hits do not extend it. Real tool calls still invoke CLI and preserve cancellation without retrying uncertain operations.
+
+Cache filenames are SHA-256 hashes of the CLI command, arguments, working directory and sorted environment. `CODEX_TOOL_CALL_ID` is excluded from the key; all original environment values still reach CLI. Windows environment names are case-insensitive. Only validated tool definitions and discovery metadata are stored, with atomic writes and a short writer lock. Tool-list notifications and observed CLI/runtime identity changes invalidate the shared entry. Cache corruption or expiry causes fresh discovery.
+
+Optional environment settings: `COMFY_MCP_DISCOVERY_TTL_MS` changes expiry, `COMFY_MCP_CACHE_IGNORE_ENV` adds comma-separated environment names excluded from the key, and `COMFY_MCP_DISCOVERY_CACHE_DIR` selects another cache directory. The HTTP process starts with a one-minute lifetime, then uses a 30-minute idle limit after real activity. Active MCP tool calls keep it alive until completion; ping and cached discovery do not reset idle.
+
 `status` includes `reverse_proxy_log_path`. Session logs record important requests, writes, status codes, errors and WebSocket lifecycle events. Request bodies, credential values and URL query values are omitted. Logs do not capture arbitrary browser JavaScript errors or full backend tracebacks.
 
 Runtime files use the operating-system temporary directory:

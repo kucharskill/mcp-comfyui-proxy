@@ -64,7 +64,7 @@ test('one adapter follows changing CLI manifests and execution without restartin
   assert.equal(changed, 1);
   const reply = await client.callTool({ name: 'operation_2', arguments: { value: 'new code' } });
   assert.deepEqual(JSON.parse(reply.content[0].text), { revision: 2, input: { value: 'new code' } });
-  assert.equal(calls.filter(call => call.args[0] === '--tool-manifest').length, 3);
+  assert.equal(calls.filter(call => call.args[0] === '--tool-manifest').length, 2);
   const failed = await client.callTool({ name: 'operation_2', arguments: { fail: true } });
   assert(failed.isError); assert.equal(failed.content[0].text, 'OUTCOME_UNKNOWN');
   assert.equal(calls.filter(call => call.args[0] === '--execute-tool').length, 2);

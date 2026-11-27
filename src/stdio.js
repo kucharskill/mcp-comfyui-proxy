@@ -2,8 +2,10 @@
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { createAdapter } from './adapter.js';
 import { createCliRunner } from './cli-runner.js';
+import { DiscoveryCache } from './discovery-cache.js';
 
-const mcp = await createAdapter(createCliRunner({ local: process.argv.includes('--local') }));
+const run = createCliRunner({ local: process.argv.includes('--local') });
+const mcp = await createAdapter(run, new DiscoveryCache(() => run.target(['--tool-manifest'])));
 await mcp.connect(new StdioServerTransport());
 let closing = false;
 function close() {

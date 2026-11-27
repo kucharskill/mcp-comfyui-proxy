@@ -5,7 +5,7 @@ import { workflowResultSchema, runResultSchema, summary, readWorkflow, writeWork
 import { createToolServer } from './tools.js';
 import { serverInfo, protocolVersion } from './settings.js';
 
-/** @param {Sessions} sessions @param {() => void} [activity] */
+/** @param {Sessions} sessions @param {(delta?: number) => void} [activity] */
 export function createMcp(sessions, activity = () => {}) {
   const result = async (action) => {
     try {
@@ -45,24 +45,27 @@ export function createMcp(sessions, activity = () => {}) {
     }),
   };
   return createToolServer(async (name, args) => {
-    activity();
+    activity(1);
     try { return await handlers[name](args); }
-    finally { activity(); }
+    finally { activity(-1); }
   });
 }
 
-/** @param {number} [port] @param {Sessions} [sessions] @param {number} [idleMs] */
-export async function startMcp(port = 37861, sessions = new Sessions(), idleMs = 30 * 60 * 1000) {
+/** @param {number} [port] @param {Sessions} [sessions] @param {number} [idleMs] @param {number} [discoveryMs] */
+export async function startMcp(port = 37861, sessions = new Sessions(), idleMs = 30 * 60 * 1000, discoveryMs = Math.min(idleMs, 60_000)) {
   let timer;
   let closing;
   let finish;
+  let active = 0;
   const closed = new Promise(resolve => { finish = resolve; });
-  const activity = () => {
+  const arm = (ms) => {
     if (closing) return;
     clearTimeout(timer);
-    timer = setTimeout(() => { void close().catch(error => console.error('Idle shutdown failed:', error)); }, idleMs);
+    if (active) return;
+    timer = setTimeout(() => { void close().catch(error => console.error('Idle shutdown failed:', error)); }, ms);
     timer.unref();
   };
+  const activity = (delta = 0) => { active += delta; arm(idleMs); };
   sessions.onActivity = activity;
   const validateHost = localhostHostValidation();
   const validateOrigin = localhostOriginValidation();
@@ -92,6 +95,6 @@ export async function startMcp(port = 37861, sessions = new Sessions(), idleMs =
       finish();
     })();
   }
-  activity();
+  arm(discoveryMs);
   return { url: `http://127.0.0.1:${address.port}/mcp`, close, closed };
 }

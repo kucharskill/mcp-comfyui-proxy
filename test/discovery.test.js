@@ -1,0 +1,177 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { join, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { DiscoveryCache, discoveryKey } from '../src/discovery-cache.js';
+import { createAdapter } from '../src/adapter.js';
+import { createCliRunner } from '../src/cli-runner.js';
+import { startMcp } from '../src/mcp.js';
+
+const root = fileURLToPath(new URL('../.tmp/', import.meta.url));
+const wrapper = fileURLToPath(new URL('./fixtures/discovery-wrapper.mjs', import.meta.url));
+const manifest = { tools: [{ name: 'example', inputSchema: { type: 'object' } }], serverInfo: { name: 'fixture', version: '1' } };
+const target = () => ({ command: 'fixture', args: ['--tool-manifest'], cwd: root, env: { SAFE: 'value', SECRET: 'do-not-persist' } });
+async function directory(t) {
+  await mkdir(root, { recursive: true });
+  const dir = await mkdtemp(join(root, 'discovery-'));
+  t.after(async () => { assert(dir.startsWith(root.endsWith(sep) ? root : root + sep)); await rm(dir, { recursive: true, force: true }); });
+  return dir;
+}
+async function records(file) {
+  return (await readFile(file, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+}
+async function fixture(t) {
+  const dir = await directory(t), state = join(dir, 'state.json'), log = join(dir, 'cli.jsonl');
+  await writeFile(state, '{}');
+  const clients = [];
+  t.after(async () => { await Promise.allSettled(clients.map(client => client.close())); });
+  return {
+    dir, state, log,
+    async connect(callId = 'first') {
+      const client = new Client({ name: 'cache-test', version: '1' });
+      const transport = new StdioClientTransport({ command: process.execPath, args: [wrapper], stderr: 'pipe', env: {
+        ...process.env, DISCOVERY_FIXTURE_STATE: state, DISCOVERY_FIXTURE_LOG: log,
+        COMFY_MCP_DISCOVERY_CACHE_DIR: join(dir, 'cache'), CODEX_TOOL_CALL_ID: callId, FIXTURE_SECRET: 'fixture-private-value',
+      } });
+      clients.push(client);
+      await client.connect(transport);
+      return client;
+    },
+  };
+}
+
+test('discovery SHA-256 includes exact target arguments, cwd and all sorted env except configured names', () => {
+  const base = target(), hash = discoveryKey(base);
+  assert.match(hash, /^[a-f0-9]{64}$/);
+  assert.equal(hash, discoveryKey({ ...base, env: { SECRET: 'do-not-persist', SAFE: 'value', CODEX_TOOL_CALL_ID: 'one' } }));
+  assert.notEqual(hash, discoveryKey({ ...base, command: 'other' }));
+  assert.notEqual(hash, discoveryKey({ ...base, args: ['--other'] }));
+  assert.notEqual(hash, discoveryKey({ ...base, cwd: 'elsewhere' }));
+  assert.notEqual(hash, discoveryKey({ ...base, env: { ...base.env, SAFE: 'changed' } }));
+  assert.equal(discoveryKey({ ...base, env: { Token: 'one', codex_tool_call_id: 'a' } }, ['TOKEN'], 'win32'),
+    discoveryKey({ ...base, env: { TOKEN: 'two', CODEX_TOOL_CALL_ID: 'b' } }, ['token'], 'win32'));
+  assert.equal(discoveryKey({ ...base, env: { Path: 'same' } }, [], 'win32'),
+    discoveryKey({ ...base, env: { PATH: 'same' } }, [], 'win32'));
+  assert.notEqual(discoveryKey({ ...base, args: ['a', 'bc'] }), discoveryKey({ ...base, args: ['ab', 'c'] }));
+});
+
+test('cache has fixed expiry, validates disk records and never persists invocation env or tool results', async t => {
+  const dir = await directory(t);
+  let now = 1000, calls = 0;
+  const cache = new DiscoveryCache(target, { directory: dir, ttlMs: 100, now: () => now });
+  const load = async () => { calls++; return manifest; };
+  await cache.get(load);
+  const file = cache.location().file, original = await readFile(file, 'utf8');
+  assert.equal(JSON.parse(original).expiresAt, 1100);
+  now = 1050;
+  await cache.get(load);
+  assert.equal(await readFile(file, 'utf8'), original);
+  assert.equal(calls, 1);
+  assert(!original.includes('do-not-persist'));
+  assert(!original.includes('SECRET'));
+  now = 1100; await cache.get(load); assert.equal(calls, 2);
+  for (const corrupt of ['{broken', '{}', JSON.stringify({ ...JSON.parse(original), key: 'wrong' }),
+    JSON.stringify({ ...JSON.parse(original), savedAt: now, expiresAt: now + 100, catalog: { tools: [{ name: 'bad' }] } })]) {
+    await writeFile(file, corrupt);
+    await cache.get(load);
+  }
+  assert.equal(calls, 6);
+  await cache.clear();
+  await assert.rejects(readFile(file), /ENOENT/);
+  await assert.rejects(cache.get(async () => ({ tools: [{ name: 'invalid' }] })));
+  assert.equal(await cache.read(), undefined);
+  const defaults = new DiscoveryCache(target, { directory: dir });
+  assert.equal(defaults.ttlMs, 600_000);
+});
+
+test('local ping and init do not start CLI; cold catalog is shared by a second wrapper process', async t => {
+  const f = await fixture(t), a = await f.connect();
+  assert.deepEqual(a.getServerCapabilities(), { tools: { listChanged: true } });
+  await a.ping();
+  assert.deepEqual(await records(f.log), []);
+  const first = await a.listTools();
+  assert.equal(first.tools[0]._meta.fixture, 'catalog metadata');
+  assert.equal(first.tools[0].annotations.readOnlyHint, true);
+  assert.equal((await records(f.log)).length, 1);
+  const b = await f.connect('different-call-id');
+  await b.ping();
+  assert.deepEqual(await b.listTools(), first);
+  assert.equal((await records(f.log)).length, 1);
+  const result = await b.callTool({ name: 'example', arguments: { input: 'unchanged' } });
+  assert.deepEqual(JSON.parse(result.content[0].text), { input: { input: 'unchanged' }, callId: 'different-call-id', custom: 'fixture-private-value' });
+  assert.equal(result._meta, undefined);
+  assert.equal((await records(f.log)).filter(row => row.command === '--execute-tool').length, 1);
+  const files = await readdir(join(f.dir, 'cache'));
+  assert.equal(files.length, 1);
+  assert(!(await readFile(join(f.dir, 'cache', files[0]), 'utf8')).includes('fixture-private-value'));
+});
+
+test('SDK legacy ping replies locally even before initialize', async t => {
+  let calls = 0;
+  const adapter = await createAdapter(async () => { calls++; throw new Error('CLI must not start'); });
+  const [server, peer] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await peer.close(); await adapter.close(); });
+  await adapter.connect(server); await peer.start();
+  const response = new Promise(resolve => { peer.onmessage = resolve; });
+  await peer.send({ jsonrpc: '2.0', id: 1, method: 'ping' });
+  assert.deepEqual(await response, { jsonrpc: '2.0', id: 1, result: {} });
+  assert.equal(calls, 0);
+});
+
+test('two fixture wrappers safely share a cold cache and invalidation refreshes catalog metadata', async t => {
+  const f = await fixture(t);
+  await writeFile(f.state, JSON.stringify({ discoveryDelay: 150 }));
+  const [a, b] = await Promise.all([f.connect('a'), f.connect('b')]);
+  const lists = await Promise.all([a.listTools(), b.listTools()]);
+  assert.deepEqual(lists[0], lists[1]);
+  assert.equal((await records(f.log)).filter(row => row.command === '--tool-manifest').length, 1);
+  await writeFile(f.state, JSON.stringify({ tool: 'updated', notify: true }));
+  let notifications = 0;
+  a.setNotificationHandler('notifications/tools/list_changed', () => { notifications++; });
+  await a.callTool({ name: 'example', arguments: {} });
+  assert.equal((await b.listTools()).tools[0].name, 'updated');
+  assert(notifications > 0);
+  await writeFile(f.state, JSON.stringify({ tool: 'identity_update', version: '2' }));
+  await a.callTool({ name: 'example', arguments: {} });
+  assert.equal((await b.listTools()).tools[0].name, 'identity_update');
+  await writeFile(f.state, JSON.stringify({ tool: 'runtime_update', version: '2', pid: 2 }));
+  await a.callTool({ name: 'example', arguments: {} });
+  assert.equal((await b.listTools()).tools[0].name, 'runtime_update');
+});
+
+test('cancellation reaches the CLI once and never retries an uncertain operation', async t => {
+  const f = await fixture(t), client = await f.connect();
+  await client.listTools();
+  const controller = new AbortController();
+  const operation = client.callTool({ name: 'example', arguments: { sleepMs: 5000 } }, { signal: controller.signal });
+  for (let i = 0; i < 100; i++) {
+    if ((await records(f.log)).some(row => row.command === '--execute-tool')) break;
+    await delay(10);
+  }
+  controller.abort();
+  await assert.rejects(operation);
+  await delay(150);
+  assert.equal((await records(f.log)).filter(row => row.command === '--execute-tool').length, 1);
+});
+
+test('warm discovery and ping cannot reset the HTTP idle deadline', async t => {
+  const dir = await directory(t), app = await startMcp(0, undefined, 600, 600);
+  const port = new URL(app.url).port;
+  const actual = createCliRunner({ local: true, env: { ...process.env, COMFY_MCP_PORT: port } });
+  let discoveries = 0;
+  const run = (...args) => { discoveries++; return actual(...args); };
+  const adapter = await createAdapter(run, new DiscoveryCache(() => actual.target(['--tool-manifest']), { directory: dir }));
+  const client = new Client({ name: 'idle-cache-test', version: '1' });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await adapter.close(); await app.close(); });
+  await Promise.all([adapter.connect(a), client.connect(b)]);
+  await client.listTools();
+  const poll = setInterval(() => { void client.listTools(); void client.ping(); }, 50);
+  t.after(() => clearInterval(poll));
+  await Promise.race([app.closed, delay(2500).then(() => { throw new Error('Cache hits kept HTTP alive'); })]);
+  assert.equal(discoveries, 1);
+});

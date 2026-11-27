@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { configuredPort, serverInfo } from './settings.js';
+import { configuredPort, serverInfo, protocolVersion } from './settings.js';
 
 // Use the real SDK for both manifest generation and argument validation, offline.
 /** @template T @param {(client: import('@modelcontextprotocol/client').Client) => Promise<T>} action @returns {Promise<T>} */
@@ -8,16 +8,19 @@ async function withTools(action) {
     import('@modelcontextprotocol/client'), import('./tools.js'), import('./daemon.js'),
   ]);
   let backend;
+  let listChanged = false;
   const mcp = createToolServer(async (name, args, signal) => {
     backend ??= new HttpBackend(configuredPort());
     const client = await backend.getClient();
+    client.setNotificationHandler('notifications/tools/list_changed', () => { listChanged = true; });
     return client.callTool({ name, arguments: args }, { signal, timeout: 180_000 });
   });
   const client = new Client(serverInfo);
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   try {
     await Promise.all([mcp.connect(serverTransport), client.connect(clientTransport)]);
-    return await action(client);
+    const result = await action(client);
+    return { ...result, _meta: { ...result._meta, 'comfyui/discovery': { cli: serverInfo, runtime: backend?.identity, listChanged } } };
   } finally {
     await Promise.allSettled([client.close(), mcp.close(), backend?.close()]);
   }
@@ -29,7 +32,10 @@ try {
   if (!args.length || args[0] === 'mcp' || args[0] === '--local') {
     await import('./stdio.js');
   } else if (args[0] === '--tool-manifest' && args.length === 1) {
-    console.log(JSON.stringify(await withTools(client => client.listTools())));
+    console.log(JSON.stringify(await withTools(async client => ({
+      ...await client.listTools(), serverInfo: client.getServerVersion(), capabilities: client.getServerCapabilities(),
+      protocolVersion,
+    }))));
   } else if (args[0] === '--execute-tool' && args.length === 2) {
     let result;
     try {
