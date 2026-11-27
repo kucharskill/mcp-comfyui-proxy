@@ -5,4 +5,5 @@ log.json
 *.tmp
 tmp/
 .tmp/
+env-startup.jsonl
 .bridge-token

@@ -163,6 +163,8 @@ Cache filenames are SHA-256 hashes of the CLI command, arguments, working direct
 
 Optional environment settings: `COMFY_MCP_DISCOVERY_TTL_MS` changes expiry, `COMFY_MCP_CACHE_IGNORE_ENV` adds comma-separated environment names excluded from the key, and `COMFY_MCP_DISCOVERY_CACHE_DIR` selects another cache directory. The HTTP process starts with a one-minute lifetime, then uses a 30-minute idle limit after real activity. Active MCP tool calls keep it alive until completion; ping and cached discovery do not reset idle.
 
+Each stdio wrapper startup appends one local `{pid, startedAt, env}` record to `env-startup.jsonl` in the same cache directory. It captures the wrapper's original environment for comparing replicas. This local diagnostic file can contain credentials and should remain private. Recording is best-effort and does not affect MCP startup.
+
 `status` includes `reverse_proxy_log_path`. Session logs record important requests, writes, status codes, errors and WebSocket lifecycle events. Request bodies, credential values and URL query values are omitted. Logs do not capture arbitrary browser JavaScript errors or full backend tracebacks.
 
 Runtime files use the operating-system temporary directory:
