@@ -10,11 +10,21 @@ import { DiscoveryCache, discoveryKey } from '../src/discovery-cache.js';
 import { createAdapter } from '../src/adapter.js';
 import { createCliRunner } from '../src/cli-runner.js';
 import { startMcp } from '../src/mcp.js';
+import * as z from 'zod/v4';
 
 const root = fileURLToPath(new URL('../.tmp/', import.meta.url));
 const wrapper = fileURLToPath(new URL('./fixtures/discovery-wrapper.mjs', import.meta.url));
 const manifest = { tools: [{ name: 'example', inputSchema: { type: 'object' } }], serverInfo: { name: 'fixture', version: '1' } };
 const target = () => ({ command: 'fixture', args: ['--tool-manifest'], cwd: root, env: { SAFE: 'value', SECRET: 'do-not-persist' } });
+const richResult = () => ({
+  tools: [{ name: 'example', description: 'Original tool', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } },
+    { name: 'adapter_extension', title: 'Extended catalog tool', description: 'Complete extended tool description',
+      inputSchema: { type: 'object', properties: { session_id: { type: 'string' } }, 'x-schema-note': { preserved: true } },
+      outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+      annotations: { readOnlyHint: true, idempotentHint: true }, _meta: { opaque: { nested: ['keep', 7] } } }],
+  ttlMs: 0, cacheScope: 'public', resultType: 'complete', _meta: { provider: { revision: 3 } },
+  futureField: { nested: [null, false, { untouched: 'value' }] },
+});
 async function directory(t) {
   await mkdir(root, { recursive: true });
   const dir = await mkdtemp(join(root, 'discovery-'));
@@ -37,6 +47,16 @@ async function fixture(t) {
         ...process.env, DISCOVERY_FIXTURE_STATE: state, DISCOVERY_FIXTURE_LOG: log,
         COMFY_MCP_DISCOVERY_CACHE_DIR: join(dir, 'cache'), CODEX_TOOL_CALL_ID: callId, FIXTURE_SECRET: 'fixture-private-value',
       } });
+      client.discoveryPackets = [];
+      const start = transport.start.bind(transport);
+      transport.start = async () => {
+        const dispatch = transport.onmessage;
+        transport.onmessage = (message, extra) => {
+          if (message.result?.tools) client.discoveryPackets.push(structuredClone(message));
+          return dispatch?.(message, extra);
+        };
+        await start();
+      };
       clients.push(client);
       await client.connect(transport);
       return client;
@@ -63,7 +83,7 @@ test('launch-specific PATH, INIT_ and NPM_ env never change the key, including m
   for (const platform of ['win32', 'linux']) {
     const base = target(), expected = discoveryKey(base, [], platform);
     for (const name of ['PATH', 'Path', 'pAtH', 'INIT_CWD', 'iNiT_other', 'INIT_', 'npm_config_local_prefix',
-      'npm_package_json', 'NPM_CONFIG_LOCAL_PREFIX', 'NPM_PACKAGE_JSON', 'nPm_other', 'NPM_']) {
+      'npm_package_json', 'NPM_CONFIG_LOCAL_PREFIX', 'NPM_PACKAGE_JSON', 'nPm_other', 'NPM_', 'coDEx_Tool_Call_Id']) {
       const env = { ...base.env, [name]: 'first-launch' };
       const before = JSON.stringify(env);
       assert.equal(discoveryKey({ ...base, env }, [], platform), expected);
@@ -106,17 +126,105 @@ test('cache has fixed expiry, validates disk records and never persists invocati
   assert(!original.includes('SECRET'));
   now = 1100; await cache.get(load); assert.equal(calls, 2);
   for (const corrupt of ['{broken', '{}', JSON.stringify({ ...JSON.parse(original), key: 'wrong' }),
+    JSON.stringify({ ...JSON.parse(original), format: 1, savedAt: now, expiresAt: now + 100 }),
     JSON.stringify({ ...JSON.parse(original), savedAt: now, expiresAt: now + 100, catalog: { tools: [{ name: 'bad' }] } })]) {
     await writeFile(file, corrupt);
     await cache.get(load);
   }
-  assert.equal(calls, 6);
+  assert.equal(calls, 7);
   await cache.clear();
   await assert.rejects(readFile(file), /ENOENT/);
   await assert.rejects(cache.get(async () => ({ tools: [{ name: 'invalid' }] })));
   assert.equal(await cache.read(), undefined);
   const defaults = new DiscoveryCache(target, { directory: dir });
   assert.equal(defaults.ttlMs, 600_000);
+});
+
+test('local expiry is ten minutes despite upstream ttlMs zero, preserving every result field', async t => {
+  const dir = await directory(t), result = richResult();
+  result.tools[1].unknownToolField = { alsoPreserved: true };
+  let now = 1000, loads = 0;
+  const cache = new DiscoveryCache(target, { directory: dir, now: () => now });
+  const load = async () => { loads++; return { ...result, publicResult: result }; };
+  assert.deepEqual((await cache.get(load)).publicResult, result);
+  const file = cache.location().file, original = await readFile(file, 'utf8');
+  const record = JSON.parse(original);
+  assert.equal(record.expiresAt, 601000);
+  assert.equal(record.catalog.publicResult.ttlMs, 0);
+  now = 600999;
+  assert.deepEqual((await cache.get(load)).publicResult, result);
+  assert.equal(loads, 1);
+  assert.equal(await readFile(file, 'utf8'), original);
+  now = 601000; await cache.get(load); assert.equal(loads, 2);
+});
+
+test('session/progress/task/cursor results bypass disk cache intact instead of stripping fields', async t => {
+  const dir = await directory(t);
+  for (const extra of [{ sessionId: 'session-sensitive' }, { nextCursor: 'session-cursor' }, { requestState: 'continuation-state' },
+    { _meta: { progressToken: 'progress-sensitive', opaque: 'kept' } },
+    { _meta: { 'io.modelcontextprotocol/related-task': { taskId: 'task-sensitive' } } }]) {
+    const result = { ...richResult(), ...extra };
+    const cache = new DiscoveryCache(target, { directory: dir });
+    let loads = 0;
+    const load = async () => { loads++; return { ...result, publicResult: result }; };
+    assert.deepEqual((await cache.get(load)).publicResult, result);
+    assert.deepEqual((await cache.get(load)).publicResult, result);
+    assert.equal(loads, 2);
+    assert.equal(await cache.read(), undefined);
+    await assert.rejects(readFile(cache.location().file), /ENOENT/);
+  }
+});
+
+test('SDK cold/warm public results are deep-equal across replicas, with final extensions and no discovery backend wake', async t => {
+  const f = await fixture(t), expected = richResult();
+  await writeFile(f.state, JSON.stringify({ publicResult: expected }));
+  const a = await f.connect();
+  await a.ping();
+  const cold = await a.listTools();
+  assert.deepEqual(a.discoveryPackets.at(-1).result, expected);
+  const cacheFile = (await readdir(join(f.dir, 'cache'))).find(name => /^[a-f0-9]{64}\.json$/.test(name));
+  const record = JSON.parse(await readFile(join(f.dir, 'cache', cacheFile), 'utf8'));
+  assert.deepEqual(record.catalog.publicResult, expected);
+  assert.equal(record.expiresAt - record.savedAt, 600000);
+  const b = await f.connect('second-replica');
+  await b.ping();
+  assert.deepEqual(await b.listTools(), cold);
+  assert.deepEqual(b.discoveryPackets.at(-1).result, expected);
+  assert.equal((await records(f.log)).filter(row => row.command === '--tool-manifest').length, 1);
+  const caps = b.getServerCapabilities();
+  assert.equal(caps.prompts, undefined); assert.equal(caps.resources, undefined);
+  for (const method of ['prompts/list', 'resources/list', 'resources/templates/list']) {
+    await assert.rejects(b.request({ method }, z.unknown()));
+  }
+  assert.equal((await records(f.log)).length, 1);
+  await b.callTool({ name: 'example', arguments: { text: 'first' } });
+  await b.callTool({ name: 'example', arguments: { text: 'second' } });
+  assert.equal((await records(f.log)).filter(row => row.command === '--execute-tool').length, 2);
+  assert.deepEqual(await b.listTools(), cold);
+  assert.deepEqual(b.discoveryPackets.at(-1).result, expected);
+});
+
+test('SDK transport reuses the complete result but gives every response its current JSON-RPC ID', async t => {
+  const dir = await directory(t), expected = richResult();
+  expected.tools[1].unknownToolField = { future: 'kept on wire' };
+  let loads = 0;
+  const cache = new DiscoveryCache(target, { directory: dir });
+  const adapter = await createAdapter(async () => { loads++; return { ...expected, publicResult: expected }; }, cache);
+  const client = new Client({ name: 'full-result-test', version: '1' }), packets = [];
+  const [server, peer] = InMemoryTransport.createLinkedPair();
+  const send = server.send.bind(server);
+  server.send = async (message, ...rest) => { if (message.result?.tools) packets.push(structuredClone(message)); return send(message, ...rest); };
+  t.after(async () => { await client.close(); await adapter.close(); });
+  await Promise.all([adapter.connect(server), client.connect(peer)]);
+  const cold = await client.request({ method: 'tools/list' }, z.unknown());
+  assert.deepEqual(await client.request({ method: 'tools/list' }, z.unknown()), cold);
+  assert.deepEqual(packets[0].result, expected);
+  assert.deepEqual(packets[1].result, expected);
+  assert.notEqual(packets[0].id, packets[1].id);
+  assert.equal(loads, 1);
+  const validated = await client.listTools();
+  assert.equal(validated.ttlMs, 0); assert.deepEqual(validated.futureField, expected.futureField);
+  assert.equal(validated.tools[1].name, 'adapter_extension');
 });
 
 test('local ping and init do not start CLI; cold catalog is shared by a second wrapper process', async t => {

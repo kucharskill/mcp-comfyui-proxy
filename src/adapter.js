@@ -9,8 +9,8 @@ export async function createAdapter(runCli, cache) {
   const refresh = async (signal) => {
     const load = async () => validateCatalog(await runCli(['--tool-manifest'], undefined, signal));
     const catalog = cache ? await cache.get(load, signal) : await load();
-    const manifest = { tools: catalog.tools };
-    const current = JSON.stringify(manifest);
+    const manifest = catalog.publicResult ?? catalog;
+    const current = JSON.stringify(manifest.tools);
     if (previous !== undefined && previous !== current) await mcp.sendToolListChanged();
     previous = current;
     return manifest;

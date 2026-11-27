@@ -11,15 +11,29 @@ const catalogSchema = z.object({
   serverInfo: ImplementationSchema.optional(),
   capabilities: ServerCapabilitiesSchema.optional(),
   protocolVersion: z.number().int().optional(),
+  publicResult: ListToolsResultSchema.optional(),
 });
 const recordSchema = z.strictObject({
-  format: z.literal(1), key: z.string(), savedAt: z.number().finite(), expiresAt: z.number().finite(), catalog: catalogSchema,
+  format: z.literal(2), key: z.string(), savedAt: z.number().finite(), expiresAt: z.number().finite(), catalog: z.unknown(),
 });
 
 export function validateCatalog(value) {
-  const catalog = catalogSchema.parse(value);
-  if (new Set(catalog.tools.map(tool => tool.name)).size !== catalog.tools.length) throw new Error('DUPLICATE_TOOL_NAME');
-  return catalog;
+  catalogSchema.parse(value);
+  const result = value.publicResult ?? value;
+  ListToolsResultSchema.parse(result);
+  if (new Set(result.tools.map(tool => tool.name)).size !== result.tools.length) throw new Error('DUPLICATE_TOOL_NAME');
+  // Validate without using Zod's parsed output: it strips unknown fields inside tools.
+  return value;
+}
+
+function replayable(catalog) {
+  const result = catalog.publicResult ?? catalog;
+  const scopedFields = ['sessionId', 'session_id', 'mcpSessionId', 'progressToken', 'requestId', 'subscriptionId', 'nextCursor', 'task', 'requestState', 'inputRequests'];
+  const scopes = [result, result._meta ?? {}];
+  return (result.resultType === undefined || result.resultType === 'complete')
+    && !scopes.some(scope => scopedFields.some(key => scope[key] !== undefined && scope[key] !== null))
+    && !['io.modelcontextprotocol/related-task', 'io.modelcontextprotocol/session-id', 'io.modelcontextprotocol/subscriptionId']
+      .some(key => result._meta?.[key] !== undefined);
 }
 
 // Hash only the actual target invocation. Environment values never leave this function.
@@ -28,7 +42,7 @@ export function discoveryKey({ command, args, cwd, env }, ignored = [], platform
   const excluded = new Set(['CODEX_TOOL_CALL_ID', ...ignored].map(normalize));
   const entries = new Map();
   for (const name of Object.keys(env).sort()) {
-    if (/^(?:PATH$|INIT_|NPM_)/i.test(name)) continue;
+    if (/^(?:PATH$|CODEX_TOOL_CALL_ID$|INIT_|NPM_)/i.test(name)) continue;
     const key = normalize(name);
     if (!excluded.has(key) && env[name] !== undefined && !entries.has(key)) entries.set(key, String(env[name]));
   }
@@ -56,7 +70,8 @@ export class DiscoveryCache {
       const record = recordSchema.parse(JSON.parse(await readFile(file, 'utf8')));
       const age = this.now() - record.savedAt;
       if (record.key !== key || age < 0 || age >= this.ttlMs || this.now() >= record.expiresAt) return undefined;
-      return validateCatalog(record.catalog);
+      const catalog = validateCatalog(record.catalog);
+      return replayable(catalog) ? catalog : undefined;
     } catch { return undefined; }
   }
   async lock(file, signal) {
@@ -95,9 +110,13 @@ export class DiscoveryCache {
       if (shared) return shared;
       const catalog = validateCatalog(await load());
       signal?.throwIfAborted();
+      if (!replayable(catalog)) {
+        await rm(location.file, { force: true }).catch(() => {});
+        return catalog;
+      }
       try {
         const savedAt = this.now();
-        await writeFile(temporary, JSON.stringify({ format: 1, key: location.key, savedAt, expiresAt: savedAt + this.ttlMs, catalog }), { flag: 'wx', mode: 0o600 });
+        await writeFile(temporary, JSON.stringify({ format: 2, key: location.key, savedAt, expiresAt: savedAt + this.ttlMs, catalog }), { flag: 'wx', mode: 0o600 });
         await rename(temporary, location.file);
       } catch { /* Discovery still succeeds if the optional cache is unwritable. */ }
       return catalog;

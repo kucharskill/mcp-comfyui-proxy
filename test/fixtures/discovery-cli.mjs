@@ -7,9 +7,12 @@ await appendFile(process.env.DISCOVERY_FIXTURE_LOG, JSON.stringify({ command: ar
 const cli = { name: 'fixture-cli', version: state.version ?? '1' };
 if (args[0] === '--tool-manifest') {
   await delay(state.discoveryDelay ?? 0);
-  console.log(JSON.stringify({
+  const publicResult = state.publicResult ?? {
     tools: [{ name: state.tool ?? 'example', description: 'Fixture tool', inputSchema: { type: 'object' },
       annotations: { readOnlyHint: true }, _meta: { fixture: 'catalog metadata' } }],
+  };
+  console.log(JSON.stringify({
+    ...publicResult, publicResult,
     serverInfo: cli, capabilities: { tools: { listChanged: true } }, protocolVersion: 1,
   }));
 } else {
