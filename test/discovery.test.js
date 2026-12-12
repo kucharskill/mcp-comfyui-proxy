@@ -309,8 +309,12 @@ test('warm discovery and ping cannot reset the HTTP idle deadline', async t => {
   t.after(async () => { await client.close(); await adapter.close(); await app.close(); });
   await Promise.all([adapter.connect(a), client.connect(b)]);
   await client.listTools();
-  const poll = setInterval(() => { void client.listTools(); void client.ping(); }, 50);
-  t.after(() => clearInterval(poll));
-  await Promise.race([app.closed, delay(2500).then(() => { throw new Error('Cache hits kept HTTP alive'); })]);
+  let closed = false;
+  app.closed.then(() => { closed = true; });
+  const deadline = Date.now() + 2500;
+  while (!closed && Date.now() < deadline) {
+    await client.listTools(); await client.ping(); await delay(50);
+  }
+  assert(closed, 'Cache hits kept HTTP alive');
   assert.equal(discoveries, 1);
 });
