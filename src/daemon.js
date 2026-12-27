@@ -16,7 +16,7 @@ async function health(port) {
   let response;
   try { response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1000) }); }
   catch (error) {
-    if ((error).cause?.code === 'ECONNREFUSED') return undefined;
+    if (error?.code === 'ECONNREFUSED' || error?.cause?.code === 'ECONNREFUSED') return undefined;
     throw new Error('HTTP_SERVER_UNRESPONSIVE');
   }
   const data = await response.json().catch(() => null);

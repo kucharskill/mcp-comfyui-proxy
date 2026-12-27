@@ -8,6 +8,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { startMcp } from '../src/mcp.js';
 import { serverInfo } from '../src/settings.js';
 import { Sessions } from '../src/sessions.js';
+import { HttpBackend } from '../src/daemon.js';
 
 async function listen(server) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -48,6 +49,27 @@ const data = (result) => {
   const content = result.content[0]; assert.equal(content.type, 'text');
   return JSON.parse(content.text);
 };
+
+test('HTTP startup accepts direct Bun and nested Node connection-refused errors only', async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  for (const shape of ['direct', 'cause']) await t.test(shape, async t => {
+    const port = await unusedPort(), backend = new HttpBackend(port);
+    let injected = false;
+    globalThis.fetch = (url, options) => {
+      if (!injected && String(url) === `http://127.0.0.1:${port}/health`) {
+        injected = true;
+        return Promise.reject(Object.assign(new TypeError('Fixture connection refused'),
+          shape === 'direct' ? { code: 'ECONNREFUSED' } : { cause: { code: 'ECONNREFUSED' } }));
+      }
+      return originalFetch(url, options);
+    };
+    t.after(async () => { globalThis.fetch = originalFetch; await backend.close(); await stopDaemon(port); });
+    const client = await backend.getClient();
+    assert.deepEqual(data(await client.callTool({ name: 'status', arguments: {} })), { sessions: [] });
+    assert(injected);
+  });
+});
 
 test('stdio discovery stays offline; concurrent first calls share one detached HTTP server and use the same catalog', async t => {
   const port = await unusedPort();
