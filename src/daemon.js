@@ -36,7 +36,7 @@ async function ensureHttp(port) {
   const entry = fileURLToPath(new URL('./index.js', import.meta.url));
   try {
     const child = spawn(process.execPath, [entry], {
-      cwd: dirname(entry), env: { ...process.env, COMFY_MCP_PORT: String(port) },
+      cwd: dirname(logPath), env: { ...process.env, COMFY_MCP_PORT: String(port) },
       detached: true, windowsHide: true, stdio: ['ignore', log.fd, log.fd],
     });
     await once(child, 'spawn');

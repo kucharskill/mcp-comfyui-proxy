@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, cp, rename, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -49,6 +52,28 @@ const data = (result) => {
   const content = result.content[0]; assert.equal(content.type, 'text');
   return JSON.parse(content.text);
 };
+
+test('running HTTP daemon leaves package and source directories replaceable on Windows', async t => {
+  const project = fileURLToPath(new URL('../', import.meta.url));
+  const parent = join(project, '.tmp'); await mkdir(parent, { recursive: true });
+  const directory = await mkdtemp(join(parent, 'runtime-update-'));
+  const installed = join(directory, 'package'), source = join(installed, 'src');
+  const port = await unusedPort();
+  t.after(async () => { await stopDaemon(port); await rm(directory, { recursive: true, force: true }); });
+  await mkdir(installed);
+  await cp(join(project, 'src'), source, { recursive: true });
+  await cp(join(project, 'package.json'), join(installed, 'package.json'));
+  const result = JSON.parse(execFileSync(process.execPath, [join(source, 'cli.js'), '--execute-tool', 'status'], {
+    cwd: project, env: { ...process.env, COMFY_MCP_PORT: String(port) }, input: '{}', encoding: 'utf8', windowsHide: true,
+  }));
+  assert.deepEqual(data(result), { sessions: [] });
+  const before = await health(port);
+  await rename(source, join(installed, 'src-retired'));
+  await rename(join(installed, 'src-retired'), source);
+  await rename(installed, join(directory, 'package-retired'));
+  await rename(join(directory, 'package-retired'), installed);
+  assert.equal((await health(port)).pid, before.pid);
+});
 
 test('HTTP startup accepts direct Bun and nested Node connection-refused errors only', async t => {
   const originalFetch = globalThis.fetch;
