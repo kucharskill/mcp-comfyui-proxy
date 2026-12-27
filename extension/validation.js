@@ -6,7 +6,7 @@ async function nativeFunctions() {
   if (!functions) functions = (async () => {
     // Reuse exports from the running frontend, without pinning its hashed filenames.
     const urls = [...new Set(performance.getEntriesByType('resource').map(entry => entry.name))]
-      .filter(value => { const url = new URL(value); return url.origin === location.origin && /\/(api|app|missingModelScan|missingMediaScan|workflowSchema|treeUtil)-[^/]+\.js$/.test(url.pathname); });
+      .filter(value => { const url = new URL(value); return url.origin === location.origin && /\/(api|app|missingModelScan|missingMediaScan|workflowSchema|treeUtil|uuid|litegraph)-[^/]+\.js$/.test(url.pathname); });
     const found = Object.create(null);
     for (const url of urls) {
       const module = await import(url);

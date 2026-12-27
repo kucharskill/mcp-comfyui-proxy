@@ -1,6 +1,47 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join } from 'node:path';
 import { createWorkflowValidator } from '../extension/validation.js';
+
+test('native loader discovers schema relocated into a hashed uuid chunk and retries an incomplete inventory', async t => {
+  const parent = fileURLToPath(new URL('../.tmp/', import.meta.url));
+  await mkdir(parent, { recursive: true });
+  const directory = await mkdtemp(join(parent, 'frontend-modules-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const saved = new Map(['location', 'LiteGraph'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  const performanceMethod = Object.getOwnPropertyDescriptor(performance, 'getEntriesByType');
+  t.after(() => {
+    for (const [name, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name];
+    }
+    if (performanceMethod) Object.defineProperty(performance, 'getEntriesByType', performanceMethod);
+    else delete performance.getEntriesByType;
+  });
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: new URL(pathToFileURL(directory + '/')) });
+  Object.defineProperty(globalThis, 'LiteGraph', { configurable: true, value: { registered_node_types: {} } });
+  const modules = {
+    'missingModelScan-hash.js': 'export function scanAllModelCandidates() { return []; }',
+    'missingMediaScan-hash.js': 'export function scanAllMediaCandidates() { return []; }',
+    'uuid-hash.js': 'async function validateComfyWorkflow(data) { return data; } export {validateComfyWorkflow as n};',
+    'litegraph-hash.js': 'export class SubgraphNode {}',
+    'unrelated-hash.js': 'throw new Error("Unrelated modules must not execute");',
+  };
+  for (const [name, code] of Object.entries(modules)) await writeFile(join(directory, name), code);
+  let entries = Object.keys(modules).filter(name => !name.startsWith('uuid-')).map(name => ({ name: pathToFileURL(join(directory, name)).href }));
+  Object.defineProperty(performance, 'getEntriesByType', { configurable: true, value: () => entries });
+  let refreshes = 0;
+  class Graph { nodes = []; subgraphs = new Map(); configure() { return false; } clear() {} }
+  const rootGraph = new Graph(), data = { nodes: [], links: [] };
+  const validate = createWorkflowValidator({ rootGraph, reloadNodeDefs: async () => { refreshes++; return true; } });
+  await assert.rejects(validate(data), /FRONTEND_VALIDATION_UNSUPPORTED/);
+  assert.equal(refreshes, 0);
+  entries.push({ name: pathToFileURL(join(directory, 'uuid-hash.js')).href });
+  assert.equal((await validate(data)).valid, true);
+  assert.equal(refreshes, 1);
+  assert.deepEqual(rootGraph.nodes, []); assert.deepEqual(data, { nodes: [], links: [] });
+});
 
 test('frontend validation refreshes before configuring a detached graph and never repairs or changes its input', async t => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'LiteGraph');
